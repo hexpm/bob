@@ -7,6 +7,11 @@ defmodule Bob.Runner do
   @local_timeout 1_000
   @remote_timeout 60_000
 
+  # Ephemeral agents (BOB_AGENT_EPHEMERAL) ask the master to retire them once
+  # they have been idle this long. Bob.MasterTimeout stops their VM when the
+  # master stops answering.
+  @retire_after_idle 5 * 60
+
   # A build that hangs (e.g. a wedged `docker build`) blocks its task forever and
   # keeps counting its weight against the shared budget, so the agent stops
   # pulling new builds. Reap a task that outlives its job's timeout so the slot
@@ -64,6 +69,7 @@ defmodule Bob.Runner do
     end
 
     state = update_in(state.tasks, &Map.delete(&1, ref))
+    state = mark_active(state, key)
     state = start_any_jobs(state)
     {:noreply, state}
   end
@@ -92,7 +98,8 @@ defmodule Bob.Runner do
         })
 
         :telemetry.execute([:bob, :job, :crash], %{count: 1}, %{key: key})
-        state = start_any_jobs(%{state | tasks: tasks})
+        state = mark_active(%{state | tasks: tasks}, key)
+        state = start_any_jobs(state)
         {:noreply, state}
     end
   end
@@ -118,7 +125,8 @@ defmodule Bob.Runner do
         })
 
         :telemetry.execute([:bob, :job, :timeout], %{count: 1}, %{key: key})
-        state = start_any_jobs(%{state | tasks: tasks})
+        state = mark_active(%{state | tasks: tasks}, key)
+        state = start_any_jobs(state)
         {:noreply, state}
     end
   end
@@ -130,13 +138,17 @@ defmodule Bob.Runner do
   end
 
   def handle_info(:local_timeout, state) do
-    state = start_jobs(state, &Bob.RemoteQueue.local_queue/2)
+    state = start_local_jobs(state)
     Process.send_after(self(), :local_timeout, @local_timeout)
     {:noreply, state}
   end
 
   def handle_info(:remote_timeout, state) do
-    state = start_jobs(state, &Bob.RemoteQueue.remote_queue/2)
+    state =
+      state
+      |> start_remote_jobs()
+      |> maybe_retire()
+
     Process.send_after(self(), :remote_timeout, @remote_timeout)
     {:noreply, state}
   end
@@ -185,17 +197,86 @@ defmodule Bob.Runner do
 
   defp start_any_jobs(state) do
     if Application.get_env(:bob, :master?) do
-      start_jobs(state, &Bob.RemoteQueue.local_queue/2)
+      start_local_jobs(state)
     else
-      start_jobs(state, &Bob.RemoteQueue.remote_queue/2)
+      start_remote_jobs(state)
     end
   end
 
-  defp start_jobs(state, fun) do
-    fun.(Application.get_env(:bob, :parallel_jobs), current_weight(state))
-    |> Enum.reduce(state, fn {id, module, args}, state ->
+  defp start_local_jobs(state) do
+    Bob.RemoteQueue.local_queue(Application.get_env(:bob, :parallel_jobs), current_weight(state))
+    |> start_all(state)
+  end
+
+  # A retired agent claims no more jobs; the master deletes its VM.
+  defp start_remote_jobs(%{retired?: true} = state) do
+    state
+  end
+
+  defp start_remote_jobs(state) do
+    max_weight = Application.get_env(:bob, :parallel_jobs)
+
+    case Bob.RemoteQueue.remote_queue(max_weight, current_weight(state)) do
+      {:ok, jobs} ->
+        Bob.MasterTimeout.contact()
+        start_all(jobs, state)
+
+      :error ->
+        state
+    end
+  end
+
+  defp start_all(jobs, state) do
+    Enum.reduce(jobs, state, fn {id, module, args}, state ->
       start_job(id, module, args, state)
     end)
+  end
+
+  defp maybe_retire(state) do
+    if ephemeral?() and not state.retired? and idle?(state) and
+         now() - state.idle_since >= @retire_after_idle do
+      case Bob.RemoteQueue.retire(state.idle_since) do
+        {:ok, true} ->
+          Bob.MasterTimeout.contact()
+
+          Logger.info(%{
+            message: "Agent retired",
+            event: "agent.retired",
+            idle_since: state.idle_since
+          })
+
+          %{state | retired?: true}
+
+        {:ok, false} ->
+          Bob.MasterTimeout.contact()
+          state
+
+        :error ->
+          state
+      end
+    else
+      state
+    end
+  end
+
+  defp ephemeral?() do
+    Application.get_env(:bob, :agent_ephemeral?)
+  end
+
+  defp idle?(state) do
+    not Enum.any?(state.tasks, fn {_ref, {key, _args, _id, _pid, _timer}} -> activity?(key) end)
+  end
+
+  # Bob.Job.Clean runs hourly on every agent and keeps no agent busy.
+  defp activity?(Bob.Job.Clean), do: false
+  defp activity?(_key), do: true
+
+  defp mark_active(state, key) do
+    if activity?(key), do: Map.put(state, :idle_since, now()), else: state
+  end
+
+  defp now() do
+    System.os_time(:second)
   end
 
   def terminate(_reason, state) do
@@ -235,10 +316,13 @@ defmodule Bob.Runner do
 
     task = Task.Supervisor.async(Bob.Tasks, fn -> run_task(key, args) end)
     timer = Process.send_after(self(), {:job_timeout, task.ref}, Bob.Job.timeout(key))
+    state = mark_active(state, key)
     put_in(state.tasks[task.ref], {key, args, id, task.pid, timer})
   end
 
-  defp new_state do
-    %{tasks: %{}}
+  # `idle_since` is the unix time the agent last had a build task running or
+  # claimed a job.
+  defp new_state() do
+    %{tasks: %{}, idle_since: now(), retired?: false}
   end
 end

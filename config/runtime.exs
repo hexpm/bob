@@ -15,6 +15,7 @@ if config_env() == :prod do
   end
 
   master? = System.fetch_env!("BOB_WHO") == "master"
+  agent_ephemeral? = System.get_env("BOB_AGENT_EPHEMERAL") == "true"
 
   config :bob,
     dockerhub_username: System.get_env("BOB_DOCKERHUB_USERNAME"),
@@ -26,7 +27,15 @@ if config_env() == :prod do
     local_jobs: jobs_fun.("BOB_LOCAL_JOBS"),
     remote_jobs: jobs_fun.("BOB_REMOTE_JOBS"),
     hexpm_url: System.get_env("BOB_HEXPM_URL", "https://hex.pm"),
-    docker_cleanup_mode: cleanup_mode.()
+    docker_cleanup_mode: cleanup_mode.(),
+    agent_name: System.fetch_env!("BOB_HOSTNAME"),
+    agent_ephemeral?: agent_ephemeral?
+
+  # Ephemeral agents are autoscaled VMs that retire when idle and stop their VM
+  # when the master is unreachable.
+  if agent_ephemeral? do
+    config :bob, agent_arch: System.fetch_env!("BOB_AGENT_ARCH")
+  end
 
   # Agents only run build jobs, which upload with the aws CLI and its AWS_*
   # variables. The checkers, the S3 store and the web login run on the master.
