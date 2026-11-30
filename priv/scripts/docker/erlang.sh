@@ -37,27 +37,37 @@ if [ "${arch}" != "amd64" ]; then
   cf_protection=""
 fi
 
-docker build \
-  --ulimit nofile=1024:1024 \
-  --provenance=mode=max \
-  -t hexpm/erlang-${arch}:${tag} \
-  --build-arg ARCH=${arch} \
-  --build-arg ERLANG=${erlang} \
-  --build-arg OS_VERSION=${os_version} \
-  --build-arg PIE_CFLAGS=${pie_cflags} \
-  --build-arg PIE_LDFLAGS=${pie_ldflags} \
-  --build-arg CF_PROTECTION=${cf_protection} \
-  -f ${SCRIPT_DIR}/docker/${dockerfile} ${SCRIPT_DIR}/docker
+# Only build and push when Docker Hub says the tag doesn't exist, so a requeued
+# job doesn't push a new digest over a tag that was already pushed. Any other
+# inspect failure, such as a registry or network error, fails the job.
+if ! inspect_error=$(docker buildx imagetools inspect docker.io/hexpm/erlang-${arch}:${tag} 2>&1 > /dev/null); then
+  if [ "${inspect_error}" != "ERROR: docker.io/hexpm/erlang-${arch}:${tag}: not found" ]; then
+    echo "${inspect_error}" >&2
+    exit 1
+  fi
 
-# Smoke test
-docker run --rm hexpm/erlang-${arch}:${tag} erl -eval '{ok, _} = application:ensure_all_started(ssl),{ok, Version} = file:read_file(filename:join([code:root_dir(), "releases", erlang:system_info(otp_release), "OTP_VERSION"])), io:fwrite(Version), halt().' -noshell
+  docker build \
+    --ulimit nofile=1024:1024 \
+    --provenance=mode=max \
+    -t hexpm/erlang-${arch}:${tag} \
+    --build-arg ARCH=${arch} \
+    --build-arg ERLANG=${erlang} \
+    --build-arg OS_VERSION=${os_version} \
+    --build-arg PIE_CFLAGS=${pie_cflags} \
+    --build-arg PIE_LDFLAGS=${pie_ldflags} \
+    --build-arg CF_PROTECTION=${cf_protection} \
+    -f ${SCRIPT_DIR}/docker/${dockerfile} ${SCRIPT_DIR}/docker
 
-# This command have a tendancy to intermittently fail
-docker push docker.io/hexpm/erlang-${arch}:${tag} ||
-  (sleep $((20 + $RANDOM % 40)) && docker push docker.io/hexpm/erlang-${arch}:${tag}) ||
-  (sleep $((20 + $RANDOM % 40)) && docker push docker.io/hexpm/erlang-${arch}:${tag}) ||
-  (sleep $((20 + $RANDOM % 40)) && docker push docker.io/hexpm/erlang-${arch}:${tag}) ||
-  (sleep $((20 + $RANDOM % 40)) && docker push docker.io/hexpm/erlang-${arch}:${tag}) ||
-  (exit 1)
+  # Smoke test
+  docker run --rm hexpm/erlang-${arch}:${tag} erl -eval '{ok, _} = application:ensure_all_started(ssl),{ok, Version} = file:read_file(filename:join([code:root_dir(), "releases", erlang:system_info(otp_release), "OTP_VERSION"])), io:fwrite(Version), halt().' -noshell
+
+  # This command have a tendancy to intermittently fail
+  docker push docker.io/hexpm/erlang-${arch}:${tag} ||
+    (sleep $((20 + $RANDOM % 40)) && docker push docker.io/hexpm/erlang-${arch}:${tag}) ||
+    (sleep $((20 + $RANDOM % 40)) && docker push docker.io/hexpm/erlang-${arch}:${tag}) ||
+    (sleep $((20 + $RANDOM % 40)) && docker push docker.io/hexpm/erlang-${arch}:${tag}) ||
+    (sleep $((20 + $RANDOM % 40)) && docker push docker.io/hexpm/erlang-${arch}:${tag}) ||
+    (exit 1)
+fi
 
 ${SCRIPT_DIR}/docker/sign.sh hexpm/erlang-${arch} ${tag}
