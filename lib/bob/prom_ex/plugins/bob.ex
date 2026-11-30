@@ -165,14 +165,21 @@ defmodule Bob.PromEx.Plugins.Bob do
     end
 
     :ok
+  catch
+    # telemetry_poller drops a measurement for good once it raises or exits,
+    # so a call that times out while the host is overloaded skips this poll
+    :exit, _reason -> :ok
   end
 
   @doc false
   def execute_queue_metrics() do
     sizes = Map.new(Bob.Queue.queue_sizes())
 
+    # The master queues the build jobs that agents run, so they are in neither
+    # of its job lists. Every key that has ever been queued is in the jobs table.
     known_keys =
-      Application.get_env(:bob, :local_jobs, []) ++ Application.get_env(:bob, :remote_jobs, [])
+      Application.get_env(:bob, :local_jobs, []) ++
+        Application.get_env(:bob, :remote_jobs, []) ++ Bob.Queue.job_modules()
 
     # Emit zeroes for configured but empty queues so gauges don't go stale
     for key <- Enum.uniq(known_keys ++ Map.keys(sizes)) do

@@ -1,8 +1,20 @@
 defmodule Bob.PromEx.Plugins.BobTest do
   # These tests change the node's role and jobs in the application environment.
-  use ExUnit.Case, async: false
+  use Bob.DataCase, async: false
 
   alias Bob.PromEx.Plugins.Bob, as: BobPlugin
+
+  defmodule FakeRunner do
+    use GenServer
+
+    def init(mode), do: {:ok, mode}
+
+    # Stopping with reason :timeout during the call makes the caller exit with
+    # {:timeout, {GenServer, :call, _}}, the exit of a call that timed out,
+    # without waiting out the 5 s call timeout.
+    def handle_call(:state, _from, :timeout), do: {:stop, :timeout, :timeout}
+    def handle_call(:state, _from, :reply), do: {:reply, %{tasks: %{make_ref() => :task}}, :reply}
+  end
 
   @env_keys [:master?, :local_jobs, :remote_jobs, :master_schedule, :agent_schedule]
 
@@ -121,5 +133,53 @@ defmodule Bob.PromEx.Plugins.BobTest do
 
     assert BobPlugin.count(%{count: 0}) == 0
     assert BobPlugin.count(%{duration: 10}) == 1
+  end
+
+  @tag :capture_log
+  test "reports running tasks on the poll after a runner call times out" do
+    runner =
+      start_supervised!(%{
+        id: :timing_out_runner,
+        start: {GenServer, :start_link, [FakeRunner, :timeout, [name: Bob.Runner]]},
+        restart: :temporary
+      })
+
+    monitor = Process.monitor(runner)
+    ref = :telemetry_test.attach_event_handlers(self(), [[:bob, :runner, :tasks]])
+    on_exit(fn -> :telemetry.detach(ref) end)
+
+    poller = :"#{__MODULE__}.Poller"
+    measurement = {BobPlugin, :execute_runner_metrics, []}
+
+    start_supervised!(
+      {:telemetry_poller, name: poller, measurements: [measurement], period: 10, init_delay: 0}
+    )
+
+    assert_receive {:DOWN, ^monitor, :process, ^runner, :timeout}
+
+    start_supervised!(%{
+      id: :answering_runner,
+      start: {GenServer, :start_link, [FakeRunner, :reply, [name: Bob.Runner]]}
+    })
+
+    assert_receive {[:bob, :runner, :tasks], ^ref, %{count: 1}, %{}}
+    assert :telemetry_poller.list_measurements(poller) == [measurement]
+  end
+
+  test "reports a drained build queue as empty on a master without remote jobs" do
+    Application.put_env(:bob, :master?, true)
+    Application.put_env(:bob, :remote_jobs, [])
+    key = {Bob.Job.BuildOTP, "amd64"}
+
+    ref = :telemetry_test.attach_event_handlers(self(), [[:bob, :queue, :size]])
+    on_exit(fn -> :telemetry.detach(ref) end)
+
+    Bob.Queue.add(key, ["OTP-28.0", "abc123", "ubuntu-24.04"])
+    assert BobPlugin.execute_queue_metrics() == :ok
+    assert_received {[:bob, :queue, :size], ^ref, %{count: 1}, %{key: ^key}}
+
+    assert {:ok, _job} = Bob.Queue.start(key)
+    assert BobPlugin.execute_queue_metrics() == :ok
+    assert_received {[:bob, :queue, :size], ^ref, %{count: 0}, %{key: ^key}}
   end
 end
