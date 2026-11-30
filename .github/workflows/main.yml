@@ -81,11 +81,20 @@ jobs:
         run: mix test --warnings-as-errors
 
   docker:
-    name: Docker
+    name: Docker ${{ matrix.arch }}
     # A pull request from a branch in this repository builds the same commit
     # as the branch's push, so only pull requests from forks build here.
     if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository }}
-    runs-on: ubuntu-24.04-arm
+    # Each arch builds on a runner of that arch, since the build compiles
+    # Elixir and assets and would be slow under emulation.
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
 
     permissions:
@@ -97,7 +106,6 @@ jobs:
       PROJECT_ID: 'hexpm-prod'
       SERVICE_ACCOUNT: ${{ secrets.GCLOUD_SERVICE_ACCOUNT }}
       WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCLOUD_WORKFLOW_IDENTITY_POOL_PROVIDER }}
-      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
 
     # No checkout: without a context, build-push-action builds from the
     # commit's Git URL, so BuildKit fetches the source itself.
@@ -127,21 +135,118 @@ jobs:
           username: 'oauth2accesstoken'
           password: '${{ steps.auth.outputs.access_token }}'
 
+      # The image is pushed by digest, without a tag. The Docker manifest job
+      # tags the multi-arch index that lists both arches' digests.
       - name: Build and push
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          platforms: linux/arm64
-          tags: gcr.io/${{ env.PROJECT_ID }}/${{ env.IMAGE_NAME }}:${{ env.COMMIT_SHORT_SHA }}
+          platforms: linux/${{ matrix.arch }}
           build-args: |
             GIT_SHA=${{ env.COMMIT_SHORT_SHA }}
             GIT_AUTHOR=${{ github.event.head_commit.author.name }}
-          push: ${{ github.event_name != 'pull_request' && env.SERVICE_ACCOUNT != '' }}
+          outputs: type=image,name=gcr.io/${{ env.PROJECT_ID }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' && env.SERVICE_ACCOUNT != '' }}
           # Only main writes the cache, which builds on every branch read. A
           # branch's entries would only be read by that branch, and count
           # toward the repository's 10 GB cache limit along with main's.
-          cache-from: type=gha
-          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
+          # Each arch has its own scope, so one arch's build doesn't replace
+          # the other's cache.
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope={0}', matrix.arch) || '' }}
+
+      # The digest is the name of an empty file, so the Docker manifest job
+      # can download both arches' artifacts into one directory and list it.
+      - name: Export digest
+        if: ${{ github.event_name != 'pull_request' && env.SERVICE_ACCOUNT != '' }}
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+
+      - name: Upload digest
+        if: ${{ github.event_name != 'pull_request' && env.SERVICE_ACCOUNT != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  docker-manifest:
+    name: Docker manifest
+    needs: docker
+    # A job's condition can't read secrets, so the steps that need the
+    # service account check for it themselves.
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    permissions:
+      contents: 'read'
+      id-token: 'write'
+
+    env:
+      IMAGE_NAME: 'bob'
+      PROJECT_ID: 'hexpm-prod'
+      SERVICE_ACCOUNT: ${{ secrets.GCLOUD_SERVICE_ACCOUNT }}
+      WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCLOUD_WORKFLOW_IDENTITY_POOL_PROVIDER }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+
+    steps:
+      - name: Set short git commit SHA
+        run: echo "COMMIT_SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Download digests
+        if: ${{ env.SERVICE_ACCOUNT != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Google auth
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        if: ${{ env.SERVICE_ACCOUNT != '' }}
+        with:
+          token_format: 'access_token'
+          project_id: ${{ env.PROJECT_ID }}
+          service_account: ${{ env.SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ env.WORKLOAD_IDENTITY_PROVIDER }}
+
+      - name: Docker Auth
+        id: docker-auth
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: ${{ env.SERVICE_ACCOUNT != '' }}
+        with:
+          registry: gcr.io
+          username: 'oauth2accesstoken'
+          password: '${{ steps.auth.outputs.access_token }}'
+
+      # The tag points at an index of the per-arch images, so each host pulls
+      # the image for its own arch.
+      - name: Create multi-arch image
+        if: ${{ env.SERVICE_ACCOUNT != '' }}
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          image="gcr.io/$PROJECT_ID/$IMAGE_NAME"
+          # A digest artifact expires after a day, so a later re-run of one
+          # arch's job could otherwise publish a tag with only that arch.
+          digests=(*)
+          if [ "${#digests[@]}" -ne 2 ]; then
+            echo "Expected an amd64 and an arm64 digest, got: ${digests[*]}" >&2
+            exit 1
+          fi
+          sources=()
+          for digest in "${digests[@]}"; do
+            sources+=("$image@sha256:$digest")
+          done
+          docker buildx imagetools create --tag "$image:$COMMIT_SHORT_SHA" "${sources[@]}"
+          docker buildx imagetools inspect "$image:$COMMIT_SHORT_SHA"
 
       # The release version is the image tag; the app sends the same value
       # from the baked GIT_SHA, and the hexpm-ops deploy registers when it
@@ -149,7 +254,7 @@ jobs:
       # linked to the Sentry GitHub integration; fall back to a bare release
       # so a missing link degrades commit tracking, not CI.
       - name: Create Sentry release
-        if: ${{ github.event_name != 'pull_request' && env.SERVICE_ACCOUNT != '' && env.SENTRY_AUTH_TOKEN != '' }}
+        if: ${{ env.SERVICE_ACCOUNT != '' && env.SENTRY_AUTH_TOKEN != '' }}
         run: |
           api="https://sentry.io/api/0/organizations/hexpm/releases/"
           refs_payload=$(printf '{"version": "%s", "projects": ["bob"], "refs": [{"repository": "hexpm/bob", "commit": "%s"}]}' "$COMMIT_SHORT_SHA" "$GITHUB_SHA")
