@@ -33,4 +33,12 @@ defmodule Bob.PromExTest do
     refute Bob.PromEx.Plugins.Ecto in plugin_modules()
     refute PromEx.Plugins.Ecto in plugin_modules()
   end
+
+  test "reports autoscaler metrics only on the master" do
+    Application.put_env(:bob, :master?, true)
+    assert Bob.PromEx.Plugins.Autoscaler in plugin_modules()
+
+    Application.put_env(:bob, :master?, false)
+    refute Bob.PromEx.Plugins.Autoscaler in plugin_modules()
+  end
 end

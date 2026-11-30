@@ -146,6 +146,64 @@ defmodule BobWeb.ApiTest do
     assert [{Bob.Job.OTPChecker, [:tags]}] = Bob.Queue.queued()
   end
 
+  defp start_jobs(conn, body) do
+    conn =
+      conn
+      |> put_req_header("content-type", "application/vnd.bob+erlang")
+      |> put_req_header("authorization", "secret")
+      |> post(~p"/api/queue/start", Bob.Plug.ErlangFormat.encode_to_iodata!(body))
+
+    assert conn.status == 200
+    {:ok, %{jobs: jobs}} = Bob.Plug.ErlangFormat.decode(conn.resp_body)
+    jobs
+  end
+
+  test "POST /api/queue/start stores the agent on the claimed job", %{conn: conn} do
+    Bob.Queue.add(Bob.Job.OTPChecker, [:tags])
+
+    body = %{
+      jobs: [Bob.Job.OTPChecker],
+      max_weight: 20,
+      weights: %{},
+      agent: "bob-agent-amd64-abc"
+    }
+
+    assert [{id, Bob.Job.OTPChecker, [:tags]}] = start_jobs(conn, body)
+    assert Repo.get!(Bob.Queue.Job, id).agent == "bob-agent-amd64-abc"
+  end
+
+  test "POST /api/queue/start without an agent claims the job without one", %{conn: conn} do
+    Bob.Queue.add(Bob.Job.OTPChecker, [:tags])
+    body = %{jobs: [Bob.Job.OTPChecker], max_weight: 20, weights: %{}}
+
+    assert [{id, Bob.Job.OTPChecker, [:tags]}] = start_jobs(conn, body)
+    assert %{state: "running", agent: nil} = Repo.get!(Bob.Queue.Job, id)
+  end
+
+  test "POST /api/queue/start gives an agent granted retirement no jobs", %{conn: conn} do
+    Repo.insert!(%Bob.Autoscaler.Agent{
+      name: "bob-agent-amd64-retired",
+      arch: "amd64",
+      zone: "us-central1-a",
+      machine_type: "c3d-highcpu-8",
+      provisioning_model: "SPOT",
+      status: "RUNNING",
+      deleted_at: DateTime.utc_now()
+    })
+
+    Bob.Queue.add(Bob.Job.OTPChecker, [:tags])
+
+    body = %{
+      jobs: [Bob.Job.OTPChecker],
+      max_weight: 20,
+      weights: %{},
+      agent: "bob-agent-amd64-retired"
+    }
+
+    assert start_jobs(conn, body) == []
+    assert [{Bob.Job.OTPChecker, [:tags]}] = Bob.Queue.queued()
+  end
+
   test "GET /status still returns 200 at the root", %{conn: conn} do
     conn = get(conn, "/status")
     assert conn.status == 200

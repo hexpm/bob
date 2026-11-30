@@ -22,5 +22,9 @@ defmodule Bob.ApplicationTest do
     assert prom_ex < pool
     assert pool < index.(&match?({DBConnection.TelemetryListener, _opts}, &1))
     assert pool < index.(&(&1 == Bob.Repo))
+
+    agents = index.(&match?(%{id: {Bob.PromEx.Plugins.Autoscaler, :initialize_counters}}, &1))
+    assert prom_ex < agents
+    assert agents < index.(&(&1 == Bob.Repo))
   end
 end

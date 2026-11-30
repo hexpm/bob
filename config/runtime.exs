@@ -49,6 +49,14 @@ if config_env() == :prod do
     config :ex_aws,
       access_key_id: System.fetch_env!("BOB_S3_ACCESS_KEY"),
       secret_access_key: System.fetch_env!("BOB_S3_SECRET_KEY")
+
+    config :bob,
+      autoscaler_max_agents: %{
+        "amd64" => String.to_integer(System.get_env("BOB_AUTOSCALER_MAX_AGENTS_AMD64", "0")),
+        "arm64" => String.to_integer(System.get_env("BOB_AUTOSCALER_MAX_AGENTS_ARM64", "0"))
+      },
+      autoscaler_vcpu_hour_budget:
+        String.to_integer(System.get_env("BOB_AUTOSCALER_VCPU_HOUR_BUDGET", "800"))
   end
 
   # GIT_SHA is baked into the image and matches the release CI creates in
@@ -59,6 +67,9 @@ if config_env() == :prod do
       sha when sha in [nil, "", "unknown"] -> nil
       sha -> sha
     end
+
+  # The autoscaler runs agents on the master's own commit.
+  config :bob, git_sha: sentry_release
 
   config :sentry,
     dsn: System.fetch_env!("BOB_SENTRY_DSN"),

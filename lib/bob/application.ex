@@ -28,6 +28,7 @@ defmodule Bob.Application do
           {Finch, name: Bob.Finch},
           {Task.Supervisor, [name: Bob.Tasks]},
           {Phoenix.PubSub, name: Bob.PubSub},
+          autoscaler_spec(),
           Bob.Cache,
           Bob.DockerHub.RateLimiter,
           Bob.DockerHub.Auth,
@@ -45,6 +46,7 @@ defmodule Bob.Application do
     if Application.get_env(:bob, :master?) do
       [
         initialize_counters(Bob.PromEx.Plugins.DbConnection),
+        initialize_counters(Bob.PromEx.Plugins.Autoscaler),
         {DBConnection.TelemetryListener, name: Bob.Repo.TelemetryListener},
         Bob.Repo
       ] ++ maintenance_children()
@@ -126,6 +128,14 @@ defmodule Bob.Application do
   defp master_timeout_spec() do
     if not Application.get_env(:bob, :master?) and Application.get_env(:bob, :agent_ephemeral?) do
       Bob.MasterTimeout
+    end
+  end
+
+  if Mix.env() == :test do
+    defp autoscaler_spec(), do: nil
+  else
+    defp autoscaler_spec() do
+      if Application.get_env(:bob, :master?), do: Bob.Autoscaler
     end
   end
 

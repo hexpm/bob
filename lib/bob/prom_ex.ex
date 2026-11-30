@@ -17,7 +17,11 @@ defmodule Bob.PromEx do
   # Agents run without Bob.Repo, so the Ecto plugin would crash them
   defp master_plugins() do
     if Application.get_env(:bob, :master?) do
-      [{Bob.PromEx.Plugins.Ecto, repos: [Bob.Repo]}, Bob.PromEx.Plugins.DbConnection]
+      [
+        {Bob.PromEx.Plugins.Ecto, repos: [Bob.Repo]},
+        Bob.PromEx.Plugins.DbConnection,
+        Bob.PromEx.Plugins.Autoscaler
+      ]
     else
       []
     end

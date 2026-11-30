@@ -59,6 +59,10 @@ config :bob,
   local_jobs: [],
   remote_jobs: [],
   hexpm_impl: Bob.Hexpm.Impl,
+  gce_impl: Bob.GCE.Impl,
+  # Agents per arch the autoscaler may run. 0 creates none.
+  autoscaler_max_agents: %{"amd64" => 0, "arm64" => 0},
+  autoscaler_vcpu_hour_budget: 800,
   # :dry_run logs the counts a live run would delete without touching Docker
   # Hub; :live deletes.
   docker_cleanup_mode: :dry_run

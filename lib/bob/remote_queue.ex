@@ -85,7 +85,7 @@ defmodule Bob.RemoteQueue do
   # Don't do lower priority jobs if there is still higher priority jobs in queue.
   # This would ensure lower priority jobs with lower weight cannot race ahead
   # higher priority jobs with higher weight.
-  def start_jobs(modules, max_weight, weights) do
+  def start_jobs(modules, max_weight, weights, agent \\ nil) do
     {started_jobs, _weights} =
       Enum.flat_map_reduce(Stream.cycle(modules ++ [:end]), {weights, false}, fn
         :end, {weights, true} ->
@@ -100,7 +100,7 @@ defmodule Bob.RemoteQueue do
           new_weight = Map.get(weights, concurrency_key, 0) + apply_job(module, :weight, [])
 
           if new_weight <= max_weight do
-            case Bob.Queue.start(module) do
+            case Bob.Queue.start(module, agent) do
               {:ok, {id, args}} ->
                 weights = Map.put(weights, concurrency_key, new_weight)
                 {[{id, module, args}], {weights, true}}

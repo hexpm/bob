@@ -5,6 +5,7 @@ config :bob,
   agent_schedule: [],
   github: Bob.FakeGitHub,
   hexpm_impl: Bob.FakeHexpm,
+  gce_impl: Bob.FakeGCE,
   hexpm_url: "http://localhost:4000",
   oauth_client_id: "b0b00000-0000-4000-8000-000000000b0b",
   oauth_client_secret: "test_secret"
