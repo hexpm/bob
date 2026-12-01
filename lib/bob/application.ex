@@ -31,6 +31,7 @@ defmodule Bob.Application do
           Bob.Cache,
           Bob.DockerHub.RateLimiter,
           Bob.DockerHub.Auth,
+          master_timeout_spec(),
           runner_spec(),
           {Bob.Schedule, [schedule()]},
           BobWeb.Endpoint,
@@ -120,6 +121,12 @@ defmodule Bob.Application do
         {module, _key} -> Code.ensure_loaded?(module)
         module -> Code.ensure_loaded?(module)
       end)
+  end
+
+  defp master_timeout_spec() do
+    if not Application.get_env(:bob, :master?) and Application.get_env(:bob, :agent_ephemeral?) do
+      Bob.MasterTimeout
+    end
   end
 
   if Mix.env() == :test do

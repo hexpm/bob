@@ -12,6 +12,18 @@ defmodule Bob.RunnerTest do
     def concurrency(), do: :shared
   end
 
+  defmodule GatedJob do
+    def run() do
+      receive do
+        :go -> :ok
+      end
+    end
+
+    def priority(), do: 1
+    def weight(), do: 1
+    def concurrency(), do: :shared
+  end
+
   defmodule BlockingJob do
     def run(), do: Process.sleep(:infinity)
     def priority(), do: 1
@@ -200,6 +212,189 @@ defmodule Bob.RunnerTest do
       # local (repo-backed) queue.
       refute_receive {:EXIT, ^runner, _reason}, 300
       assert Process.alive?(runner)
+    end
+  end
+
+  describe "ephemeral agent" do
+    setup do
+      env = %{
+        master?: false,
+        remote_jobs: [QuietJob],
+        agent_name: "agent-1",
+        agent_arch: "amd64",
+        agent_ephemeral?: true
+      }
+
+      previous = Map.new(env, fn {key, _value} -> {key, Application.get_env(:bob, key)} end)
+      Enum.each(env, fn {key, value} -> Application.put_env(:bob, key, value) end)
+
+      on_exit(fn ->
+        Enum.each(previous, fn {key, value} -> Application.put_env(:bob, key, value) end)
+      end)
+
+      %{master: Bob.FakeMaster.start()}
+    end
+
+    # Starts the runner and waits for the poll init/1 schedules to finish.
+    defp start_polled_runner() do
+      runner = start_runner()
+      assert_receive {:master, "/api/queue/start", _body}
+      :sys.get_state(runner)
+      runner
+    end
+
+    defp poll(runner) do
+      send(runner, :remote_timeout)
+      :sys.get_state(runner)
+    end
+
+    defp rewind(pid, field, seconds) do
+      :sys.replace_state(pid, fn state -> Map.update!(state, field, &(&1 - seconds)) end)
+    end
+
+    defp start_master_timeout() do
+      test = self()
+      start_supervised!({Bob.MasterTimeout, stop: &send(test, {:stop, &1})})
+    end
+
+    defp check(master_timeout) do
+      send(master_timeout, :check)
+      :sys.get_state(master_timeout)
+    end
+
+    defp put_task(runner, key) do
+      task = Task.Supervisor.async_nolink(Bob.Tasks, fn -> Process.sleep(:infinity) end)
+      timer = Process.send_after(self(), :noop, 100_000)
+
+      :sys.replace_state(runner, fn state ->
+        put_in(state.tasks[task.ref], {key, [], nil, task.pid, timer})
+      end)
+
+      task
+    end
+
+    test "asks the master to retire after 5 idle minutes" do
+      runner = start_polled_runner()
+
+      rewind(runner, :idle_since, 4 * 60)
+      poll(runner)
+      refute_received {:master, "/api/agents/retire", _body}
+
+      rewind(runner, :idle_since, 60)
+      %{idle_since: idle_since} = poll(runner)
+
+      assert_received {:master, "/api/agents/retire",
+                       %{agent: "agent-1", arch: "amd64", idle_since: ^idle_since, git_sha: sha}}
+
+      assert sha == System.get_env("GIT_SHA", "unknown")
+    end
+
+    test "neither retires nor stops when not ephemeral" do
+      Application.put_env(:bob, :agent_ephemeral?, false)
+      refute Bob.MasterTimeout in Bob.Application.children()
+
+      runner = start_polled_runner()
+
+      rewind(runner, :idle_since, 60 * 60)
+      poll(runner)
+
+      assert_received {:master, "/api/queue/start", _body}
+      refute_received {:master, "/api/agents/retire", _body}
+    end
+
+    test "a running or finishing Clean task leaves the agent idle, a build doesn't" do
+      runner = start_polled_runner()
+      rewind(runner, :idle_since, 6 * 60)
+      %{idle_since: idle_since} = :sys.get_state(runner)
+
+      clean = put_task(runner, Bob.Job.Clean)
+      poll(runner)
+      assert_received {:master, "/api/agents/retire", %{idle_since: ^idle_since}}
+
+      send(runner, {clean.ref, :ok})
+      poll(runner)
+      assert_received {:master, "/api/agents/retire", %{idle_since: ^idle_since}}
+
+      build = put_task(runner, QuietJob)
+      poll(runner)
+      refute_received {:master, "/api/agents/retire", _body}
+
+      send(runner, {build.ref, :ok})
+      assert :sys.get_state(runner).idle_since > idle_since
+
+      Task.shutdown(clean, :brutal_kill)
+      Task.shutdown(build, :brutal_kill)
+    end
+
+    test "stops claiming jobs once the master grants retirement", %{master: master} do
+      Bob.FakeMaster.stub(master, "/api/agents/retire", 200, %{retire: true})
+      runner = start_polled_runner()
+
+      rewind(runner, :idle_since, 6 * 60)
+      assert %{retired?: true} = poll(runner)
+      assert_received {:master, "/api/queue/start", _body}
+      assert_received {:master, "/api/agents/retire", _body}
+
+      poll(runner)
+
+      # A finished task makes the runner look for more work.
+      assert Bob.Runner.run(GatedJob, []) == :ok
+      [{_ref, {GatedJob, [], nil, pid, _timer}}] = Map.to_list(:sys.get_state(runner).tasks)
+      ref = Process.monitor(pid)
+      send(pid, :go)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _reason}
+      assert :sys.get_state(runner).tasks == %{}
+
+      refute_received {:master, _path, _body}
+    end
+
+    test "stops the VM after 30 minutes without a master response", %{master: master} do
+      assert Bob.MasterTimeout in Bob.Application.children()
+
+      Bob.FakeMaster.stub(master, "/api/queue/start", 404)
+      master_timeout = start_master_timeout()
+      {runner, _log} = with_log(fn -> start_polled_runner() end)
+
+      rewind(master_timeout, :master_contact, 29 * 60)
+      with_log(fn -> poll(runner) end)
+      check(master_timeout)
+      refute_received {:stop, _status}
+
+      rewind(master_timeout, :master_contact, 60)
+      {_state, log} = with_log(fn -> check(master_timeout) end)
+
+      assert_received {:stop, 3}
+      assert log =~ "Stopping the agent, no response from the master"
+    end
+
+    test "stops the VM after 30 minutes while a master request hangs", %{master: master} do
+      master_timeout = start_master_timeout()
+      runner = start_polled_runner()
+
+      Bob.FakeMaster.stub(master, "/api/queue/start", :hang)
+      send(runner, :remote_timeout)
+      assert_receive {:master, "/api/queue/start", _body}
+
+      rewind(master_timeout, :master_contact, 30 * 60)
+      {_state, log} = with_log(fn -> check(master_timeout) end)
+
+      assert_received {:stop, 3}
+      assert log =~ "Stopping the agent, no response from the master"
+
+      # The runner is still waiting on the master and can't run terminate/2.
+      Process.unlink(runner)
+      Process.exit(runner, :kill)
+    end
+
+    test "a master response keeps the VM running" do
+      master_timeout = start_master_timeout()
+      runner = start_polled_runner()
+
+      rewind(master_timeout, :master_contact, 31 * 60)
+      poll(runner)
+      check(master_timeout)
+
+      refute_received {:stop, _status}
     end
   end
 end
