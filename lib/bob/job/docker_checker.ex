@@ -56,6 +56,8 @@ defmodule Bob.Job.DockerChecker do
   end
 
   def run() do
+    delete_cached_github("erlang/otp")
+    delete_cached_github("elixir-lang/elixir")
     erlang()
     elixir()
     requests()
@@ -66,6 +68,8 @@ defmodule Bob.Job.DockerChecker do
   def run(:elixir), do: elixir()
   def run(:requests), do: requests()
   def run(:manifest), do: manifest()
+
+  def run(:elixir, erlang, os, os_version, arch), do: elixir(erlang, os, os_version, arch)
 
   def priority(), do: 1
   def weight(), do: 1
@@ -119,6 +123,14 @@ defmodule Bob.Job.DockerChecker do
   end
 
   def archs(), do: @archs
+
+  @doc "Splits an Erlang image tag into `{erlang, os, os_version}`."
+  def parse_erlang_tag(tag) do
+    case Regex.run(@erlang_tag_regex, tag, capture: :all_but_first) do
+      [erlang, os, os_version] -> {:ok, {erlang, os, os_version}}
+      nil -> :error
+    end
+  end
 
   def erlang_versions() do
     Enum.map(erlang_refs(), fn "OTP-" <> version -> version end)
@@ -245,14 +257,24 @@ defmodule Bob.Job.DockerChecker do
 
   defp github(), do: Application.get_env(:bob, :github, Bob.GitHub)
 
-  # A run() calls erlang() then elixir(), and both reach for the same refs and
-  # release lists, so cache the raw GitHub responses briefly to collapse the
-  # duplicate calls within a cycle. The TTL is far below the 15-minute schedule,
-  # so each cycle still fetches fresh.
-  @github_cache_ttl 60
+  # The raw GitHub responses are cached for one schedule period. run/0 deletes
+  # them before each scheduled check, so the check works from fresh data and
+  # its erlang() and elixir() share one fetch, while elixir/4, which runs once
+  # per reported Erlang image, reuses that fetch until the next check.
+  @github_cache_ttl 15 * 60
+
+  @base_image_dates_ttl 60
 
   defp cached_github(key, fun) do
     Bob.Cache.fetch({__MODULE__, key}, @github_cache_ttl, fun)
+  end
+
+  defp delete_cached_github(repo) do
+    for kind <- [:repo_refs, :repo_releases, :recent_releases, :release_dates] do
+      Bob.Cache.delete({__MODULE__, {kind, repo}})
+    end
+
+    :ok
   end
 
   # Auto-builds only fire when the image's base image, OTP or Elixir was
@@ -368,7 +390,7 @@ defmodule Bob.Job.DockerChecker do
   @doc "When Bob first saw this base image tag, or nil."
   def base_image_released_at(os, os_version) do
     dates =
-      Bob.Cache.fetch({__MODULE__, :base_image_dates}, @github_cache_ttl, fn ->
+      Bob.Cache.fetch({__MODULE__, :base_image_dates}, @base_image_dates_ttl, fn ->
         Bob.Artifacts.base_image_first_seen()
       end)
 
@@ -405,11 +427,28 @@ defmodule Bob.Job.DockerChecker do
   end
 
   def elixir() do
+    queue_missing_elixir_tags(expected_elixir_tags())
+  end
+
+  @doc "Queues the missing Elixir builds on top of a single per-arch Erlang tag."
+  def elixir(erlang, os, os_version, arch) do
+    # Cached OTP refs and releases that predate the reported version would drop
+    # its builds or rank them as undated, so refetch them together.
+    if ("OTP-" <> erlang) not in erlang_refs() do
+      delete_cached_github("erlang/otp")
+    end
+
+    {erlang, os, os_version, arch}
+    |> elixir_tags_for_erlang_tag(elixir_tag_inputs())
+    |> queue_missing_elixir_tags()
+  end
+
+  defp queue_missing_elixir_tags(expected) do
     recent_os = recent_base_image_versions()
     recent_otp = recent_erlang_versions()
     recent_elixir = recent_elixir_versions()
 
-    expected_elixir_tags()
+    expected
     |> Enum.filter(fn {elixir, erlang, os, os_version, _arch} ->
       MapSet.member?(recent_os, {os, os_version}) or MapSet.member?(recent_otp, erlang) or
         MapSet.member?(recent_elixir, elixir)
@@ -435,24 +474,33 @@ defmodule Bob.Job.DockerChecker do
   end
 
   def expected_elixir_tags() do
+    {builds, _refs, _latest_erlang} = inputs = elixir_tag_inputs()
+
+    Stream.flat_map(current_erlang_tags(builds), &elixir_tags_for_erlang_tag(&1, inputs))
+  end
+
+  defp elixir_tag_inputs() do
     builds = builds()
     refs = latest_elixir_builds(elixir_builds())
     latest_erlang = latest_erlang_versions()
+    {builds, refs, latest_erlang}
+  end
 
-    Stream.flat_map(current_erlang_tags(builds), fn {erlang, os, os_version, erlang_arch} ->
-      if MapSet.member?(latest_erlang, erlang) and not skip_elixir_for_erlang?(erlang) and
-           os_version in builds[os] do
-        Stream.flat_map(refs, fn {"v" <> elixir, otp_major} ->
-          if compatible_elixir_and_erlang?(otp_major, erlang) do
-            [{elixir, erlang, os, os_version, erlang_arch}]
-          else
-            []
-          end
-        end)
-      else
-        []
-      end
-    end)
+  defp elixir_tags_for_erlang_tag({erlang, os, os_version, erlang_arch}, inputs) do
+    {builds, refs, latest_erlang} = inputs
+
+    if MapSet.member?(latest_erlang, erlang) and not skip_elixir_for_erlang?(erlang) and
+         os_version in builds[os] do
+      Stream.flat_map(refs, fn {"v" <> elixir, otp_major} ->
+        if compatible_elixir_and_erlang?(otp_major, erlang) do
+          [{elixir, erlang, os, os_version, erlang_arch}]
+        else
+          []
+        end
+      end)
+    else
+      []
+    end
   end
 
   # Erlang per-arch tags scoped to the current base-image os_versions — the
@@ -674,12 +722,7 @@ defmodule Bob.Job.DockerChecker do
     |> Bob.Queue.add_many()
   end
 
-  defp manifest_key("erlang", tag) do
-    case Regex.run(@erlang_tag_regex, tag, capture: :all_but_first) do
-      [erlang, os, os_version] -> {:ok, {erlang, os, os_version}}
-      nil -> :error
-    end
-  end
+  defp manifest_key("erlang", tag), do: parse_erlang_tag(tag)
 
   defp manifest_key("elixir", tag) do
     case Regex.run(@elixir_tag_regex, tag, capture: :all_but_first) do
