@@ -9,6 +9,7 @@ defmodule Bob.Queue.Job do
     field(:requeues, :integer, default: 0)
     field(:priority, :integer, default: 0)
     field(:release_order, {:array, :integer}, default: [])
+    field(:agent, :string)
     field(:inserted_at, :utc_datetime_usec)
     field(:updated_at, :utc_datetime_usec)
     field(:started_at, :utc_datetime_usec)

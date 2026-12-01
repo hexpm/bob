@@ -26,6 +26,7 @@ defmodule BobWeb.Router do
     post("/queue/add", QueueController, :add)
     post("/artifacts/add", ArtifactController, :add)
     post("/docker/add", ArtifactController, :add_docker)
+    post("/agents/retire", AgentController, :retire)
   end
 
   # Public API routes, exempted from agent auth in BobWeb.Plugs.Secret.

@@ -115,7 +115,13 @@ defmodule Bob.Queue do
     )
   end
 
-  def start(key) do
+  @doc """
+  Claims the next queued job of `key` for the agent named `agent`.
+
+  The agent's name is stored on the claimed row, so the jobs of an agent that
+  disappears can be requeued. Jobs the master runs itself have no agent.
+  """
+  def start(key, agent \\ nil) do
     module_key = Term.encode(key)
     now = NaiveDateTime.utc_now()
 
@@ -129,11 +135,11 @@ defmodule Bob.Queue do
           FOR UPDATE SKIP LOCKED
           LIMIT 1
         )
-        UPDATE jobs SET state = 'running', started_at = $2, updated_at = $2
+        UPDATE jobs SET state = 'running', started_at = $2, updated_at = $2, agent = $3
         FROM candidate WHERE jobs.id = candidate.id
         RETURNING jobs.id, jobs.args
         """,
-        [module_key, now]
+        [module_key, now, agent]
       )
 
     case rows do
@@ -210,14 +216,19 @@ defmodule Bob.Queue do
   broken. The row keeps its `inserted_at`, `priority` and `release_order`, so
   it returns to its place in the queue and is picked up as soon as a runner
   polls.
+
+  `match` lists more fields the running row must still have, such as the
+  `:agent` and `:started_at` of the run being requeued, so a job that was
+  requeued and claimed again in the meantime is left alone.
   """
-  def requeue(id) do
+  def requeue(id, match \\ []) do
     now = DateTime.utc_now()
 
     {_count, rows} =
       Repo.update_all(
         from(j in Job,
           where: j.id == ^id and j.state == "running",
+          where: ^match,
           select: {j.module_key, j.args}
         ),
         set: [state: "queued", started_at: nil, updated_at: now]

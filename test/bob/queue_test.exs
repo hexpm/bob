@@ -107,6 +107,17 @@ defmodule Bob.QueueTest do
     assert {:ok, {_, [:b]}} = Queue.start(TestJob)
   end
 
+  test "start stores the claiming agent on the job" do
+    Queue.add(TestJob, [:a])
+    Queue.add(TestJob, [:b])
+
+    assert {:ok, {agent_id, [:a]}} = Queue.start(TestJob, "bob-agent-amd64-abc")
+    assert {:ok, {master_id, [:b]}} = Queue.start(TestJob)
+
+    assert Repo.get!(Bob.Queue.Job, agent_id).agent == "bob-agent-amd64-abc"
+    assert Repo.get!(Bob.Queue.Job, master_id).agent == nil
+  end
+
   test "a claimed job cannot be claimed again" do
     Queue.add(TestJob, [:a])
     assert {:ok, {_id, [:a]}} = Queue.start(TestJob)
@@ -235,6 +246,23 @@ defmodule Bob.QueueTest do
 
     # The old inserted_at is kept, so the requeued job is picked before [:b].
     assert {:ok, {^id, [:a]}} = Queue.start(TestJob)
+  end
+
+  test "requeue with a match leaves a job claimed again since" do
+    Queue.add(TestJob, [:a])
+    {:ok, {id, [:a]}} = Queue.start(TestJob, "bob-agent-amd64-gone")
+    gone = Repo.get!(Bob.Queue.Job, id)
+
+    # Requeued by the maintenance sweep and claimed by another agent.
+    :ok = Queue.requeue(id)
+    {:ok, {^id, [:a]}} = Queue.start(TestJob, "bob-agent-amd64-alive")
+
+    :ok = Queue.requeue(id, agent: gone.agent, started_at: gone.started_at)
+    assert %{state: "running", agent: "bob-agent-amd64-alive"} = Repo.get!(Bob.Queue.Job, id)
+
+    claimed = Repo.get!(Bob.Queue.Job, id)
+    :ok = Queue.requeue(id, agent: claimed.agent, started_at: claimed.started_at)
+    assert %{state: "queued"} = Repo.get!(Bob.Queue.Job, id)
   end
 
   test "requeue does not record a failure" do
