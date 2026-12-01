@@ -38,7 +38,8 @@ if config_env() == :prod do
   end
 
   # Agents only run build jobs, which upload with the aws CLI and its AWS_*
-  # variables. The checkers, the S3 store and the web login run on the master.
+  # variables. The checkers, the S3 store and the web login run on the master,
+  # which signs its S3 requests with session credentials for AWS_ROLE_ARN.
   if master? do
     config :bob,
       github_user: System.fetch_env!("BOB_GITHUB_USER"),
@@ -46,9 +47,11 @@ if config_env() == :prod do
       oauth_client_id: System.fetch_env!("BOB_OAUTH_CLIENT_ID"),
       oauth_client_secret: System.fetch_env!("BOB_OAUTH_CLIENT_SECRET")
 
-    config :ex_aws,
-      access_key_id: System.fetch_env!("BOB_S3_ACCESS_KEY"),
-      secret_access_key: System.fetch_env!("BOB_S3_SECRET_KEY")
+    config :bob,
+      aws_web_identity: %{
+        role: System.fetch_env!("AWS_ROLE_ARN"),
+        token_path: System.fetch_env!("AWS_WEB_IDENTITY_TOKEN_FILE")
+      }
 
     config :bob,
       autoscaler_max_agents: %{

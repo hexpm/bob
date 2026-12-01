@@ -3,6 +3,8 @@ defmodule BobWeb.EndpointConfigTest do
 
   @config_dir Path.expand("../../config", __DIR__)
   @prod_runtime_env %{
+    "AWS_ROLE_ARN" => "arn:aws:iam::123456789012:role/bob-prod",
+    "AWS_WEB_IDENTITY_TOKEN_FILE" => "/var/run/secrets/aws/token",
     "BOB_AGENT_SECRET" => "secret",
     "BOB_ENV" => "prod",
     "BOB_GITHUB_TOKEN" => "github-token",
@@ -16,8 +18,6 @@ defmodule BobWeb.EndpointConfigTest do
     "BOB_PARALLEL_JOBS" => "10",
     "BOB_PORT" => "4003",
     "BOB_REMOTE_JOBS" => "[]",
-    "BOB_S3_ACCESS_KEY" => "s3-key",
-    "BOB_S3_SECRET_KEY" => "s3-secret",
     "BOB_SENTRY_DSN" => "https://public@example.com/1",
     "BOB_WHO" => "master",
     "SECRET_KEY_BASE" => String.duplicate("a", 64)
@@ -52,6 +52,19 @@ defmodule BobWeb.EndpointConfigTest do
 
       assert Keyword.fetch!(endpoint_config, :url)[:host] == "bob.hex.pm"
       assert Keyword.fetch!(endpoint_config, :check_origin) == ["https://bob.hex.pm"]
+    end)
+  end
+
+  test "prod runtime config gives the master its AWS web identity role" do
+    with_env(@prod_runtime_env, fn ->
+      config = @config_dir |> Path.join("runtime.exs") |> Config.Reader.read!(env: :prod)
+
+      assert config[:bob][:aws_web_identity] == %{
+               role: "arn:aws:iam::123456789012:role/bob-prod",
+               token_path: "/var/run/secrets/aws/token"
+             }
+
+      refute config[:ex_aws]
     end)
   end
 
