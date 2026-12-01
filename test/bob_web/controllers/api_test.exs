@@ -84,6 +84,71 @@ defmodule BobWeb.ApiTest do
              [{"27.0-ubuntu-noble-20250101", ["amd64"]}]
   end
 
+  test "POST /api/docker/add for a per-arch erlang tag queues the elixir docker check", %{
+    conn: conn
+  } do
+    body =
+      Bob.Plug.ErlangFormat.encode_to_iodata!(%{
+        repo: "hexpm/erlang-amd64",
+        tag: "27.0-ubuntu-noble-20250101",
+        archs: ["amd64"]
+      })
+
+    conn =
+      conn
+      |> put_req_header("content-type", "application/vnd.bob+erlang")
+      |> put_req_header("authorization", "secret")
+      |> post(~p"/api/docker/add", body)
+
+    assert conn.status == 204
+
+    assert Bob.Queue.queued() == [
+             {Bob.Job.DockerChecker, [:elixir, "27.0", "ubuntu", "noble-20250101", "amd64"]}
+           ]
+  end
+
+  test "POST /api/docker/add for an unparseable per-arch erlang tag queues nothing", %{
+    conn: conn
+  } do
+    body =
+      Bob.Plug.ErlangFormat.encode_to_iodata!(%{
+        repo: "hexpm/erlang-amd64",
+        tag: "latest",
+        archs: ["amd64"]
+      })
+
+    conn =
+      conn
+      |> put_req_header("content-type", "application/vnd.bob+erlang")
+      |> put_req_header("authorization", "secret")
+      |> post(~p"/api/docker/add", body)
+
+    assert conn.status == 204
+    assert Bob.Queue.queued() == []
+  end
+
+  test "POST /api/docker/add for an elixir tag or a multi-arch erlang tag queues nothing", %{
+    conn: conn
+  } do
+    for {repo, tag, archs} <- [
+          {"hexpm/elixir-amd64", "1.18.0-erlang-27.0-ubuntu-noble-20250101", ["amd64"]},
+          {"hexpm/erlang", "27.0-ubuntu-noble-20250101", ["amd64", "arm64"]}
+        ] do
+      body = Bob.Plug.ErlangFormat.encode_to_iodata!(%{repo: repo, tag: tag, archs: archs})
+
+      conn =
+        conn
+        |> recycle()
+        |> put_req_header("content-type", "application/vnd.bob+erlang")
+        |> put_req_header("authorization", "secret")
+        |> post(~p"/api/docker/add", body)
+
+      assert conn.status == 204
+    end
+
+    assert Bob.Queue.queued() == []
+  end
+
   test "refuses Erlang term bodies on routes that don't authenticate an agent", %{conn: conn} do
     body = Bob.Plug.ErlangFormat.encode_to_iodata!(%{"key" => "value"})
 
