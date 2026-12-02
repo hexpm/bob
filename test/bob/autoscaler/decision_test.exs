@@ -30,33 +30,33 @@ defmodule Bob.Autoscaler.DecisionTest do
       assert scale_up(%{}) == []
     end
 
-    test "creates a small agent for an arch with queued work and no agent" do
-      assert scale_up(%{"arm64" => arch(queued: 10)}) == [{"arm64", :small}]
+    test "creates an agent for an arch with queued work and no agent" do
+      assert scale_up(%{"arm64" => arch(queued: 10)}) == ["arm64"]
     end
 
-    test "adds large agents for the weight a new small agent can't take" do
-      # 20 of 120 fits the small agent, 100 needs two of 75.
-      assert scale_up(%{"amd64" => arch(queued: 120)}) ==
-               [{"amd64", :small}, {"amd64", :large}, {"amd64", :large}]
+    test "creates one agent per agent weight of queued work" do
+      # 45 needs ceil(45 / 20) = 3 agents.
+      assert scale_up(%{"amd64" => arch(queued: 45)}) == ["amd64", "amd64", "amd64"]
+      assert scale_up(%{"amd64" => arch(queued: 40)}) == ["amd64", "amd64"]
     end
 
-    test "creates one large agent per large weight beyond the capacity left" do
-      # Capacity is 20 - 15 running = 5, so 165 needs ceil(160 / 80) = 2.
-      archs = %{"arm64" => arch(queued: 165, agents: [20], running: 15)}
-      assert scale_up(archs) == [{"arm64", :large}, {"arm64", :large}]
+    test "creates one agent per agent weight beyond the capacity left" do
+      # Capacity is 20 - 15 running = 5, so 45 needs ceil(40 / 20) = 2.
+      archs = %{"arm64" => arch(queued: 45, agents: [20], running: 15)}
+      assert scale_up(archs) == ["arm64", "arm64"]
 
-      archs = %{"arm64" => arch(queued: 166, agents: [20], running: 15)}
+      archs = %{"arm64" => arch(queued: 46, agents: [20], running: 15)}
       assert length(scale_up(archs)) == 3
     end
 
     test "creates nothing while the capacity covers the queue" do
-      assert scale_up(%{"amd64" => arch(queued: 95, agents: [20, 75])}) == []
+      assert scale_up(%{"amd64" => arch(queued: 40, agents: [20, 20])}) == []
     end
 
     test "stays within max_agents" do
-      archs = %{"amd64" => arch(queued: 1_000, agents: [20, 75])}
+      archs = %{"amd64" => arch(queued: 1_000, agents: [20, 20])}
 
-      assert scale_up(archs, max_agents: %{"amd64" => 3}) == [{"amd64", :large}]
+      assert scale_up(archs, max_agents: %{"amd64" => 3}) == ["amd64"]
       assert scale_up(archs, max_agents: %{"amd64" => 2}) == []
       assert scale_up(archs, max_agents: %{"amd64" => 1}) == []
     end
@@ -70,15 +70,11 @@ defmodule Bob.Autoscaler.DecisionTest do
       archs = %{"amd64" => arch(queued: 10_000), "arm64" => arch(queued: 10_000, agents: [20])}
       creates = scale_up(archs, max_agents: %{"amd64" => 20, "arm64" => 20})
 
-      assert Enum.filter(creates, &match?({"amd64", _}, &1)) ==
-               [{"amd64", :small}, {"amd64", :large}, {"amd64", :large}, {"amd64", :large}]
-
-      assert Enum.filter(creates, &match?({"arm64", _}, &1)) ==
-               List.duplicate({"arm64", :large}, 4)
+      assert Enum.frequencies(creates) == %{"amd64" => 4, "arm64" => 4}
     end
 
-    test "creates a small amd64 agent for queued manifests when no arch has an agent" do
-      assert scale_up(%{}, manifest_queued?: true) == [{"amd64", :small}]
+    test "creates an amd64 agent for queued manifests when no arch has an agent" do
+      assert scale_up(%{}, manifest_queued?: true) == ["amd64"]
     end
 
     test "leaves queued manifests to an alive agent of either arch" do
@@ -87,8 +83,7 @@ defmodule Bob.Autoscaler.DecisionTest do
     end
 
     test "doesn't add a manifest agent to an amd64 agent it creates anyway" do
-      assert scale_up(%{"amd64" => arch(queued: 5)}, manifest_queued?: true) ==
-               [{"amd64", :small}]
+      assert scale_up(%{"amd64" => arch(queued: 5)}, manifest_queued?: true) == ["amd64"]
     end
 
     test "creates no manifest agent when amd64 has max_agents 0" do
@@ -227,10 +222,11 @@ defmodule Bob.Autoscaler.DecisionTest do
     assert Decision.region("us-east1-d") == "us-east1"
   end
 
-  test "agent sizes" do
+  test "agent machines" do
+    assert Decision.machine("amd64").machine_type == "c3d-highcpu-8"
+    assert Decision.machine("arm64").machine_type == "n4a-highcpu-8"
     assert Decision.weight("c3d-highcpu-8") == 20
-    assert Decision.weight("c3d-highcpu-30") == 75
-    assert Decision.weight("n4a-highcpu-32") == 80
+    assert Decision.weight("n4a-highcpu-8") == 20
     assert Decision.weight("e2-standard-4") == 0
     assert Decision.vcpus("c3d-highcpu-30") == 30
     assert Decision.vcpus("n4a-highcpu-8") == 8

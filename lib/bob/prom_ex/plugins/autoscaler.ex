@@ -238,6 +238,6 @@ defmodule Bob.PromEx.Plugins.Autoscaler do
   end
 
   defp machine_types(arch) do
-    [Decision.size(arch, :small).machine_type, Decision.size(arch, :large).machine_type]
+    [Decision.machine(arch).machine_type]
   end
 end

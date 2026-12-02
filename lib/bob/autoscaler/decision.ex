@@ -8,11 +8,9 @@ defmodule Bob.Autoscaler.Decision do
 
   @archs ["amd64", "arm64"]
 
-  @sizes %{
-    {"amd64", :small} => %{machine_type: "c3d-highcpu-8", disk_size_gb: 50, weight: 20},
-    {"amd64", :large} => %{machine_type: "c3d-highcpu-30", disk_size_gb: 150, weight: 75},
-    {"arm64", :small} => %{machine_type: "n4a-highcpu-8", disk_size_gb: 50, weight: 20},
-    {"arm64", :large} => %{machine_type: "n4a-highcpu-32", disk_size_gb: 150, weight: 80}
+  @machines %{
+    "amd64" => %{machine_type: "c3d-highcpu-8", disk_size_gb: 50, weight: 20},
+    "arm64" => %{machine_type: "n4a-highcpu-8", disk_size_gb: 50, weight: 20}
   }
 
   # Regions in the order creates try them, each with the zones that offer the
@@ -42,8 +40,8 @@ defmodule Bob.Autoscaler.Decision do
 
   def archs(), do: @archs
 
-  @doc "The machine type, boot disk size and `BOB_PARALLEL_JOBS` of a `:small` or `:large` agent."
-  def size(arch, size), do: Map.fetch!(@sizes, {arch, size})
+  @doc "The machine type, boot disk size and `BOB_PARALLEL_JOBS` of an arch's agents."
+  def machine(arch), do: Map.fetch!(@machines, arch)
 
   @doc "The regions creates try for an arch, in order, as `{region, zones}`."
   def regions(arch), do: Map.fetch!(@regions, arch)
@@ -69,8 +67,8 @@ defmodule Bob.Autoscaler.Decision do
 
   @doc "The `BOB_PARALLEL_JOBS` an agent of `machine_type` runs with, 0 for an unknown type."
   def weight(machine_type) do
-    Enum.find_value(@sizes, 0, fn {_key, size} ->
-      if size.machine_type == machine_type, do: size.weight
+    Enum.find_value(@machines, 0, fn {_arch, machine} ->
+      if machine.machine_type == machine_type, do: machine.weight
     end)
   end
 
@@ -83,7 +81,7 @@ defmodule Bob.Autoscaler.Decision do
   end
 
   @doc """
-  Returns the agents to create as `{arch, :small | :large}`.
+  Returns the arch of each agent to create.
 
   `archs` maps each arch to `:queued_weight`, the summed weight of its queued
   build jobs, `:agent_weights`, the weight of each of its alive agents, and
@@ -93,10 +91,10 @@ defmodule Bob.Autoscaler.Decision do
     * `:budget_blocked?` - the vCPU-hour budget is used up, create nothing
     * `:manifest_queued?` - `DockerManifest` jobs are queued
 
-  An arch with no agent gets a small one. Queued weight beyond the remaining
-  capacity gets large agents, one per large weight. No arch goes over its
-  `:max_agents` or gets more than #{@max_creates_per_tick} creates. Queued
-  manifests with no agent of any arch get a small amd64 agent.
+  Queued weight beyond an arch's remaining capacity gets one agent per agent
+  weight, so an arch with no agent gets one for any queued work. No arch goes
+  over its `:max_agents` or gets more than #{@max_creates_per_tick} creates.
+  Queued manifests with no agent of any arch get an amd64 agent.
   """
   def scale_up(archs, opts) do
     if Keyword.fetch!(opts, :budget_blocked?) do
@@ -110,11 +108,11 @@ defmodule Bob.Autoscaler.Decision do
         end)
 
       no_agents? = Enum.all?(@archs, &(Map.fetch!(archs, &1).agent_weights == []))
-      amd64_planned? = Enum.any?(creates, &match?({"amd64", _size}, &1))
+      amd64_planned? = "amd64" in creates
 
       if Keyword.fetch!(opts, :manifest_queued?) and no_agents? and not amd64_planned? and
            Map.get(max_agents, "amd64", 0) > 0 do
-        creates ++ [{"amd64", :small}]
+        creates ++ ["amd64"]
       else
         creates
       end
@@ -122,28 +120,13 @@ defmodule Bob.Autoscaler.Decision do
   end
 
   defp arch_creates(arch, state, max_agents) do
-    agents = length(state.agent_weights)
-    slots = min(@max_creates_per_tick, max(max_agents - agents, 0))
+    slots = min(@max_creates_per_tick, max(max_agents - length(state.agent_weights), 0))
     capacity = Enum.sum(state.agent_weights) - state.running_weight
-    queued = state.queued_weight
+    excess = state.queued_weight - capacity
+    weight = machine(arch).weight
 
-    {small, capacity, slots} =
-      if agents == 0 and queued > 0 and slots > 0 do
-        {[{arch, :small}], capacity + size(arch, :small).weight, slots - 1}
-      else
-        {[], capacity, slots}
-      end
-
-    large_weight = size(arch, :large).weight
-
-    large =
-      if queued > capacity do
-        min(div(queued - capacity + large_weight - 1, large_weight), slots)
-      else
-        0
-      end
-
-    small ++ List.duplicate({arch, :large}, large)
+    count = if excess > 0, do: min(div(excess + weight - 1, weight), slots), else: 0
+    List.duplicate(arch, count)
   end
 
   @doc """
