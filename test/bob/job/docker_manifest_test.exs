@@ -1,6 +1,8 @@
 defmodule Bob.Job.DockerManifestTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Bob.Job.DockerManifest
 
   @epoch ~U[2026-01-01 00:00:00Z]
@@ -94,11 +96,25 @@ defmodule Bob.Job.DockerManifestTest do
       refute DockerManifest.publish?("elixir", "a-tag", sources, manifest(["amd64"], 50))
     end
 
-    test "leaves a manifest alone when it did not read" do
+    test "builds a manifest that did not read when every arch is built" do
+      # An interrupted imagetools create can leave the tag on an attestation
+      # manifest, which reads as no image at all. Building from every arch
+      # can't lose one.
       fetch = fn "hexpm/elixir", _tag -> :unreadable end
       sources = [{"amd64", at(0)}, {"arm64", at(0)}]
 
-      refute DockerManifest.publish?("elixir", "a-tag", sources, fetch)
+      assert DockerManifest.publish?("elixir", "a-tag", sources, fetch)
+    end
+
+    test "leaves a manifest that did not read alone when an arch is missing" do
+      fetch = fn "hexpm/elixir", _tag -> :unreadable end
+
+      log =
+        capture_log(fn ->
+          refute DockerManifest.publish?("elixir", "a-tag", [{"amd64", at(0)}], fetch)
+        end)
+
+      assert log =~ "MANIFEST hexpm/elixir:a-tag left alone"
     end
   end
 end

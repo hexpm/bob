@@ -60,6 +60,11 @@ defmodule Bob.Job.DockerManifest do
   digest, and the manifest has to follow. A manifest already spanning these
   arches and newer than all of them is left as it is rather than rewritten as
   itself.
+
+  A manifest that doesn't read is built only when the sources span every arch,
+  since nothing it holds can then be lost. That is how a tag left pointing at a
+  single attestation manifest, which Docker Hub lists with no usable image, is
+  rebuilt.
   """
   def publish?(kind, tag, sources, fetch \\ &Bob.DockerHub.fetch_tag/2) do
     case fetch.("hexpm/#{kind}", tag) do
@@ -67,7 +72,15 @@ defmodule Bob.Job.DockerManifest do
         true
 
       :unreadable ->
-        false
+        if Enum.sort(Enum.map(sources, fn {arch, _at} -> arch end)) == @archs do
+          true
+        else
+          Logger.warning(
+            "MANIFEST hexpm/#{kind}:#{tag} left alone, it did not read and not every arch is built"
+          )
+
+          false
+        end
 
       {:ok, {_tag, published, built_at}} ->
         archs = MapSet.new(sources, fn {arch, _at} -> arch end)
