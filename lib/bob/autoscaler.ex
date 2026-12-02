@@ -374,9 +374,9 @@ defmodule Bob.Autoscaler do
 
     result =
       creates
-      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-      |> Enum.reduce_while(:ok, fn {arch, sizes}, :ok ->
-        case create_arch(arch, sizes, history, now, leader?) do
+      |> Enum.frequencies()
+      |> Enum.reduce_while(:ok, fn {arch, count}, :ok ->
+        case create_arch(arch, count, history, now, leader?) do
           :ok -> {:cont, :ok}
           :lock_lost -> {:halt, :lock_lost}
         end
@@ -417,7 +417,7 @@ defmodule Bob.Autoscaler do
   # of the arch's creates until the next tick. Inserts can take minutes, so
   # the lock is checked before each one, and the first check that fails ends
   # the tick's creates.
-  defp create_arch(arch, sizes, history, now, leader?) do
+  defp create_arch(arch, count, history, now, leader?) do
     regions =
       Enum.flat_map(Decision.regions(arch), fn {region, zones} ->
         case template(arch, region) do
@@ -433,8 +433,8 @@ defmodule Bob.Autoscaler do
     if regions == [] do
       :ok
     else
-      Enum.reduce_while(sizes, :ok, fn size, :ok ->
-        case create(arch, size, regions, leader?) do
+      Enum.reduce_while(1..count, :ok, fn _agent, :ok ->
+        case create(arch, regions, leader?) do
           :ok -> {:cont, :ok}
           :lock_lost -> {:halt, :lock_lost}
         end
@@ -461,8 +461,8 @@ defmodule Bob.Autoscaler do
     end
   end
 
-  defp create(arch, size, regions, leader?) do
-    create = %{arch: arch, size: size, name: "bob-agent-#{arch}-#{suffix()}", leader?: leader?}
+  defp create(arch, regions, leader?) do
+    create = %{arch: arch, name: "bob-agent-#{arch}-#{suffix()}", leader?: leader?}
 
     {spot_regions, skipped} = Enum.split_with(regions, & &1.spot?)
 
@@ -535,7 +535,7 @@ defmodule Bob.Autoscaler do
   end
 
   defp insert(model, region, zone, create, seen) do
-    body = instance_body(region.template, create.arch, create.size, zone, model, create.name)
+    body = instance_body(region.template, create.arch, zone, model, create.name)
 
     case Bob.GCE.create_instance(zone, "bob-agent-#{create.arch}", body) do
       :ok ->
@@ -544,7 +544,6 @@ defmodule Bob.Autoscaler do
           event: "autoscaler.created",
           agent: create.name,
           arch: create.arch,
-          size: create.size,
           zone: zone,
           provisioning_model: model
         })
@@ -623,13 +622,13 @@ defmodule Bob.Autoscaler do
   boot disk size, the `bob-agent` label and the `bob-image`, `bob-arch` and
   `bob-parallel-jobs` metadata.
   """
-  def instance_body(template, arch, size, zone, model, name) do
-    size = Decision.size(arch, size)
+  def instance_body(template, arch, zone, model, name) do
+    machine = Decision.machine(arch)
 
     metadata = %{
       "bob-image" => "gcr.io/hexpm-prod/bob:#{git_sha()}",
       "bob-arch" => arch,
-      "bob-parallel-jobs" => Integer.to_string(size.weight)
+      "bob-parallel-jobs" => Integer.to_string(machine.weight)
     }
 
     items =
@@ -639,8 +638,8 @@ defmodule Bob.Autoscaler do
 
     %{
       "name" => name,
-      "machineType" => "zones/#{zone}/machineTypes/#{size.machine_type}",
-      "disks" => Enum.map(template["disks"] || [], &disk(&1, zone, size.disk_size_gb)),
+      "machineType" => "zones/#{zone}/machineTypes/#{machine.machine_type}",
+      "disks" => Enum.map(template["disks"] || [], &disk(&1, zone, machine.disk_size_gb)),
       "scheduling" => Map.merge(template["scheduling"] || %{}, scheduling(model)),
       "labels" => Map.put(template["labels"] || %{}, "bob-agent", arch),
       "metadata" => %{"items" => items}

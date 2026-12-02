@@ -111,7 +111,7 @@ defmodule Bob.PromEx.Plugins.AutoscalerTest do
     assert output =~ ~s(bob_agent_deletes_total{arch="arm64",reason="version"} 0\n)
 
     assert output =~
-             ~s(bob_agent_preemptions_total{arch="arm64",machine_type="n4a-highcpu-32"} 0\n)
+             ~s(bob_agent_preemptions_total{arch="arm64",machine_type="n4a-highcpu-8"} 0\n)
 
     assert output =~ ~s(bob_agent_reaped_jobs_total{arch="amd64"} 0\n)
     assert output =~ ~s(bob_autoscaler_ticks_total 0\n)
@@ -124,6 +124,6 @@ defmodule Bob.PromEx.Plugins.AutoscalerTest do
     assert output =~ ~s(bob_agent_template_errors_total{arch="arm64"} 0\n)
 
     assert output =~
-             ~s(bob_agent_vcpu_seconds_total{arch="amd64",machine_type="c3d-highcpu-30",provisioning_model="STANDARD"} 0\n)
+             ~s(bob_agent_vcpu_seconds_total{arch="amd64",machine_type="c3d-highcpu-8",provisioning_model="STANDARD"} 0\n)
   end
 end

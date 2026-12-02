@@ -256,7 +256,7 @@ defmodule Bob.AutoscalerTest do
     end
 
     test "sends the scheduling of each provisioning model over the template's" do
-      spot = Autoscaler.instance_body(@template, "amd64", :small, "us-central1-a", "SPOT", "a")
+      spot = Autoscaler.instance_body(@template, "amd64", "us-central1-a", "SPOT", "a")
 
       assert spot["scheduling"] == %{
                "provisioningModel" => "SPOT",
@@ -270,7 +270,7 @@ defmodule Bob.AutoscalerTest do
       template = put_in(@template, ["scheduling", "preemptible"], true)
 
       standard =
-        Autoscaler.instance_body(template, "amd64", :small, "us-central1-a", "STANDARD", "a")
+        Autoscaler.instance_body(template, "amd64", "us-central1-a", "STANDARD", "a")
 
       assert standard["scheduling"] == %{
                "provisioningModel" => "STANDARD",
@@ -299,7 +299,7 @@ defmodule Bob.AutoscalerTest do
       end)
 
       # Two amd64 agents' worth of work, one template read per region.
-      for _ <- 1..10, do: insert_job(module_key: {Bob.Job.BuildDockerErlang, "amd64"})
+      for _ <- 1..8, do: insert_job(module_key: {Bob.Job.BuildDockerErlang, "amd64"})
       insert_job(module_key: {Bob.Job.BuildOTP, "arm64"})
 
       capture_log_lines(fn -> assert :ok = Autoscaler.run(@now) end)
@@ -560,8 +560,8 @@ defmodule Bob.AutoscalerTest do
     test "checks the lock before each create" do
       stub_gce([])
 
-      # A small and a large amd64 agent.
-      for _ <- 1..10, do: insert_job(module_key: {Bob.Job.BuildDockerErlang, "amd64"})
+      # Two amd64 agents.
+      for _ <- 1..8, do: insert_job(module_key: {Bob.Job.BuildDockerErlang, "amd64"})
 
       leader? = fn ->
         calls = Process.get(:leader_calls, 0)
@@ -651,30 +651,30 @@ defmodule Bob.AutoscalerTest do
              ]
     end
 
-    test "creates large agents for weight beyond the alive agents' capacity" do
-      stub_gce([instance("bob-agent-amd64-small", status: "PROVISIONING")])
+    test "creates agents for weight beyond the alive agents' capacity" do
+      stub_gce([instance("bob-agent-amd64-a", status: "PROVISIONING")])
 
-      # 20 Erlang builds of weight 5: 100 against a capacity of 20.
-      for _ <- 1..20, do: insert_job(module_key: {Bob.Job.BuildDockerErlang, "amd64"})
+      # 12 Erlang builds of weight 5: 60 against a capacity of 20.
+      for _ <- 1..12, do: insert_job(module_key: {Bob.Job.BuildDockerErlang, "amd64"})
 
       assert :ok = Autoscaler.run(@now)
 
       assert [{_zone, _template, body}, _second] = creates()
-      assert body["machineType"] =~ ~r"/machineTypes/c3d-highcpu-30$"
-      assert [%{"initializeParams" => %{"diskSizeGb" => "150"}}] = body["disks"]
-      assert %{"key" => "bob-parallel-jobs", "value" => "75"} in body["metadata"]["items"]
+      assert body["machineType"] =~ ~r"/machineTypes/c3d-highcpu-8$"
+      assert [%{"initializeParams" => %{"diskSizeGb" => "50"}}] = body["disks"]
+      assert %{"key" => "bob-parallel-jobs", "value" => "20"} in body["metadata"]["items"]
     end
 
     test "leaves a running manifest out of an agent's used capacity" do
-      stub_gce([instance("bob-agent-amd64-small")])
+      stub_gce([instance("bob-agent-amd64-a")])
 
-      # Four Erlang builds use the small agent's 20; the manifest has its own
+      # Four Erlang builds use the agent's 20; the manifest has its own
       # budget.
       for _ <- 1..4 do
         insert_job(
           module_key: {Bob.Job.BuildDockerErlang, "amd64"},
           state: "running",
-          agent: "bob-agent-amd64-small",
+          agent: "bob-agent-amd64-a",
           started_at: ago(60)
         )
       end
@@ -682,7 +682,7 @@ defmodule Bob.AutoscalerTest do
       insert_job(
         module_key: Bob.Job.DockerManifest,
         state: "running",
-        agent: "bob-agent-amd64-small",
+        agent: "bob-agent-amd64-a",
         started_at: ago(60)
       )
 
