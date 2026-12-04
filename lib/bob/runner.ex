@@ -235,7 +235,7 @@ defmodule Bob.Runner do
   defp maybe_retire(state) do
     if ephemeral?() and not state.retired? and idle?(state) and
          now() - state.idle_since >= @retire_after_idle do
-      case Bob.RemoteQueue.retire(state.idle_since) do
+      case Bob.RemoteQueue.retire() do
         {:ok, true} ->
           Bob.MasterTimeout.contact()
 

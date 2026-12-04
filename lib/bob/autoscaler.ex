@@ -696,11 +696,11 @@ defmodule Bob.Autoscaler do
   it may. Returns true when it was granted, now or before.
 
   Decisions for an arch are serialized, and a grant is recorded before the
-  lock is released, so two idle agents can't each retire on the strength of
-  the other. The instance is deleted after that; a failed delete is retried
-  by the tick while the instance is still listed.
+  lock is released, so a repeated request from the agent is answered from the
+  record without deleting it again. The instance is deleted after that; a
+  failed delete is retried by the tick while the instance is still listed.
   """
-  def retire(name, arch, idle_since, git_sha, now \\ DateTime.utc_now()) do
+  def retire(name, arch, git_sha, now \\ DateTime.utc_now()) do
     {:ok, decision} =
       Repo.transaction(fn ->
         Repo.query!("SELECT pg_advisory_xact_lock($1, hashtext($2))", [@retire_lock_key, arch])
@@ -714,20 +714,12 @@ defmodule Bob.Autoscaler do
             :granted
 
           agent ->
-            other_alive? =
-              Enum.any?(agents, fn other ->
-                other.name != name and other.status in Decision.alive_statuses() and
-                  is_nil(other.deleted_at)
-              end)
-
             master_sha = git_sha()
 
             decision =
               Decision.retire(%{
                 queued?: queued?(arch),
                 running?: running?(name),
-                other_alive?: other_alive?,
-                idle_seconds: DateTime.to_unix(now) - idle_since,
                 version_differs?: master_sha != nil and git_sha != master_sha
               })
 

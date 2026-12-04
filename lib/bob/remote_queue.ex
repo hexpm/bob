@@ -57,15 +57,13 @@ defmodule Bob.RemoteQueue do
   end
 
   @doc """
-  Asks the master whether this agent, idle since the unix time `idle_since`,
-  may retire. Returns `{:ok, retire?}`, or `:error` when the master didn't
-  answer.
+  Asks the master whether this idle agent may retire. Returns
+  `{:ok, retire?}`, or `:error` when the master didn't answer.
   """
-  def retire(idle_since) do
+  def retire() do
     body = %{
       agent: Application.get_env(:bob, :agent_name),
       arch: Application.get_env(:bob, :agent_arch),
-      idle_since: idle_since,
       git_sha: System.get_env("GIT_SHA", "unknown")
     }
 

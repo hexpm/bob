@@ -43,12 +43,9 @@ defmodule BobWeb.AgentControllerTest do
   end
 
   defp retire(conn, agent, opts \\ []) do
-    idle_minutes = Keyword.get(opts, :idle_minutes, 5)
-
     body = %{
       agent: agent,
       arch: Keyword.get(opts, :arch, "amd64"),
-      idle_since: System.os_time(:second) - idle_minutes * 60,
       git_sha: Keyword.get(opts, :git_sha, "abc1234")
     }
 
@@ -66,7 +63,7 @@ defmodule BobWeb.AgentControllerTest do
     end
   end
 
-  test "grants an agent of an arch with another alive agent and deletes it", %{
+  test "grants idle agents and deletes them, the last of an arch too", %{
     conn: conn,
     telemetry: ref
   } do
@@ -81,20 +78,8 @@ defmodule BobWeb.AgentControllerTest do
     assert_received {[:bob, :autoscaler, :delete], ^ref, %{count: 1},
                      %{arch: "amd64", reason: "retired"}}
 
-    # The retired agent no longer counts as alive for the other one.
-    assert retire(conn, "bob-agent-amd64-two") == false
-  end
-
-  test "denies the last agent of an arch until it has been idle 30 minutes", %{conn: conn} do
-    insert_agent("bob-agent-amd64-one")
-    insert_agent("bob-agent-arm64-one", arch: "arm64")
-    insert_agent("bob-agent-amd64-gone", gone_at: DateTime.utc_now())
-
-    assert retire(conn, "bob-agent-amd64-one", idle_minutes: 29) == false
-    refute_received {:gce, _request}
-
-    assert retire(conn, "bob-agent-amd64-one", idle_minutes: 30) == true
-    assert_received {:gce, {:delete_instance, _zone, "bob-agent-amd64-one"}}
+    assert retire(conn, "bob-agent-amd64-two") == true
+    assert_received {:gce, {:delete_instance, "us-central1-c", "bob-agent-amd64-two"}}
   end
 
   test "grants an agent on another commit than the master", %{conn: conn, telemetry: ref} do
@@ -111,7 +96,7 @@ defmodule BobWeb.AgentControllerTest do
     insert_agent("bob-agent-amd64-two")
     Bob.Queue.add({Bob.Job.BuildOTP, "amd64"}, ["OTP-29.1.3", "abc", "ubuntu-24.04"])
 
-    assert retire(conn, "bob-agent-amd64-one", idle_minutes: 60, git_sha: "0ld5ha0") == false
+    assert retire(conn, "bob-agent-amd64-one", git_sha: "0ld5ha0") == false
     refute_received {:gce, _request}
   end
 
@@ -121,17 +106,17 @@ defmodule BobWeb.AgentControllerTest do
     Bob.Queue.add({Bob.Job.BuildOTP, "amd64"}, ["OTP-29.1.3", "abc", "ubuntu-24.04"])
     {:ok, _job} = Bob.Queue.start({Bob.Job.BuildOTP, "amd64"}, "bob-agent-amd64-one")
 
-    assert retire(conn, "bob-agent-amd64-one", idle_minutes: 60, git_sha: "0ld5ha0") == false
+    assert retire(conn, "bob-agent-amd64-one", git_sha: "0ld5ha0") == false
     refute_received {:gce, _request}
 
-    assert retire(conn, "bob-agent-amd64-two", idle_minutes: 60) == true
+    assert retire(conn, "bob-agent-amd64-two") == true
   end
 
   test "work queued for another arch doesn't hold an agent back", %{conn: conn} do
     insert_agent("bob-agent-amd64-one")
     Bob.Queue.add({Bob.Job.BuildOTP, "arm64"}, ["OTP-29.1.3", "abc", "ubuntu-24.04"])
 
-    assert retire(conn, "bob-agent-amd64-one", idle_minutes: 30) == true
+    assert retire(conn, "bob-agent-amd64-one") == true
   end
 
   test "answers a repeated request after a grant without deleting again", %{conn: conn} do
@@ -144,8 +129,8 @@ defmodule BobWeb.AgentControllerTest do
   test "denies an agent that isn't a known instance of the arch", %{conn: conn} do
     insert_agent("bob-agent-arm64-one", arch: "arm64")
 
-    assert retire(conn, "bob-amd64", idle_minutes: 60) == false
-    assert retire(conn, "bob-agent-arm64-one", idle_minutes: 60) == false
+    assert retire(conn, "bob-amd64") == false
+    assert retire(conn, "bob-agent-arm64-one") == false
     refute_received {:gce, _request}
   end
 
@@ -162,7 +147,7 @@ defmodule BobWeb.AgentControllerTest do
       :ok
     end)
 
-    assert retire(conn, "bob-agent-amd64-one", idle_minutes: 30) == true
+    assert retire(conn, "bob-agent-amd64-one") == true
     assert_received {:deleted, "bob-agent-amd64-one", false, %DateTime{}}
   end
 
@@ -171,7 +156,7 @@ defmodule BobWeb.AgentControllerTest do
     FakeGCE.stub(fn {:delete_instance, _zone, _name} -> {:error, {:http, 500, ""}} end)
 
     {result, _log} =
-      ExUnit.CaptureLog.with_log(fn -> retire(conn, "bob-agent-amd64-one", idle_minutes: 30) end)
+      ExUnit.CaptureLog.with_log(fn -> retire(conn, "bob-agent-amd64-one") end)
 
     assert result == true
     assert %{deleted_at: %DateTime{}} = Repo.get_by!(Agent, name: "bob-agent-amd64-one")
@@ -180,7 +165,7 @@ defmodule BobWeb.AgentControllerTest do
   test "rejects a request without the agent secret", %{conn: conn} do
     insert_agent("bob-agent-amd64-one")
 
-    assert retire(conn, "bob-agent-amd64-one", idle_minutes: 60, secret: "wrong") == 401
+    assert retire(conn, "bob-agent-amd64-one", secret: "wrong") == 401
     refute_received {:gce, _request}
   end
 end
