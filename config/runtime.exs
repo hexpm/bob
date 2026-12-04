@@ -43,6 +43,7 @@ if config_env() == :prod do
   # which signs its S3 requests with session credentials for AWS_ROLE_ARN.
   if master? do
     config :bob,
+      builds_sign_key: System.get_env("BOB_BUILDS_SIGN_KEY"),
       github_user: System.fetch_env!("BOB_GITHUB_USER"),
       github_token: System.fetch_env!("BOB_GITHUB_TOKEN"),
       oauth_client_id: System.fetch_env!("BOB_OAUTH_CLIENT_ID"),
