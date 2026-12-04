@@ -3,7 +3,7 @@ defmodule BobWeb.AgentController do
 
   def retire(conn, params) do
     retire? =
-      Bob.Autoscaler.retire(params.agent, params.arch, params.idle_since, params.git_sha)
+      Bob.Autoscaler.retire(params.agent, params.arch, params.git_sha)
 
     conn
     |> put_resp_header("content-type", "application/vnd.bob+erlang")

@@ -33,7 +33,6 @@ defmodule Bob.Autoscaler.Decision do
   @stopped_statuses ["TERMINATED", "STOPPED"]
 
   @max_creates_per_tick 4
-  @retire_idle_seconds 30 * 60
   @reap_after_seconds 2 * 60
   @preemption_window_seconds 60 * 60
   @usage_window_seconds 24 * 60 * 60
@@ -133,10 +132,7 @@ defmodule Bob.Autoscaler.Decision do
   Decides whether an idle agent may retire: `{:grant, :version}` when it runs
   another commit than the master, `{:grant, :retired}` otherwise, or `:deny`.
 
-  Nothing may be queued for its arch or running on the agent, and another
-  agent of the arch must be
-  alive, the agent idle for #{div(@retire_idle_seconds, 60)} minutes or its
-  commit differ from the master's.
+  Nothing may be queued for its arch or running on the agent.
   """
   def retire(%{queued?: true}), do: :deny
 
@@ -144,13 +140,7 @@ defmodule Bob.Autoscaler.Decision do
 
   def retire(%{version_differs?: true}), do: {:grant, :version}
 
-  def retire(%{other_alive?: other_alive?, idle_seconds: idle_seconds}) do
-    if other_alive? or idle_seconds >= @retire_idle_seconds do
-      {:grant, :retired}
-    else
-      :deny
-    end
-  end
+  def retire(%{}), do: {:grant, :retired}
 
   @doc """
   Returns the ids of running jobs to requeue: their agent is a `bob-agent-`

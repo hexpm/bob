@@ -114,29 +114,26 @@ defmodule Bob.RemoteQueueTest do
       assert log =~ "Bob master request failed"
     end
 
-    test "retire/1 sends the agent, arch, idle time and commit", %{master: master} do
+    test "retire/0 sends the agent, arch and commit", %{master: master} do
       Bob.FakeMaster.stub(master, "/api/agents/retire", 200, %{retire: true})
 
-      assert RemoteQueue.retire(1_700_000_000) == {:ok, true}
+      assert RemoteQueue.retire() == {:ok, true}
 
       assert_received {:master, "/api/agents/retire",
-                       %{
-                         agent: "agent-1",
-                         arch: "arm64",
-                         idle_since: 1_700_000_000,
-                         git_sha: git_sha
-                       }}
+                       %{agent: "agent-1", arch: "arm64", git_sha: git_sha} = body}
+
+      refute Map.has_key?(body, :idle_since)
 
       assert git_sha == System.get_env("GIT_SHA", "unknown")
 
       Bob.FakeMaster.stub(master, "/api/agents/retire", 200, %{retire: false})
-      assert RemoteQueue.retire(1_700_000_000) == {:ok, false}
+      assert RemoteQueue.retire() == {:ok, false}
     end
 
-    test "retire/1 returns :error when the master fails", %{master: master} do
+    test "retire/0 returns :error when the master fails", %{master: master} do
       Bob.FakeMaster.stub(master, "/api/agents/retire", 404)
 
-      assert {:error, _log} = with_log(fn -> RemoteQueue.retire(1_700_000_000) end)
+      assert {:error, _log} = with_log(fn -> RemoteQueue.retire() end)
     end
 
     test "a job report the master fails doesn't raise", %{master: master} do

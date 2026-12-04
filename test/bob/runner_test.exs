@@ -281,10 +281,12 @@ defmodule Bob.RunnerTest do
       refute_received {:master, "/api/agents/retire", _body}
 
       rewind(runner, :idle_since, 60)
-      %{idle_since: idle_since} = poll(runner)
+      poll(runner)
 
       assert_received {:master, "/api/agents/retire",
-                       %{agent: "agent-1", arch: "amd64", idle_since: ^idle_since, git_sha: sha}}
+                       %{agent: "agent-1", arch: "amd64", git_sha: sha} = body}
+
+      refute Map.has_key?(body, :idle_since)
 
       assert sha == System.get_env("GIT_SHA", "unknown")
     end
@@ -309,11 +311,11 @@ defmodule Bob.RunnerTest do
 
       clean = put_task(runner, Bob.Job.Clean)
       poll(runner)
-      assert_received {:master, "/api/agents/retire", %{idle_since: ^idle_since}}
+      assert_received {:master, "/api/agents/retire", _body}
 
       send(runner, {clean.ref, :ok})
       poll(runner)
-      assert_received {:master, "/api/agents/retire", %{idle_since: ^idle_since}}
+      assert_received {:master, "/api/agents/retire", _body}
 
       build = put_task(runner, QuietJob)
       poll(runner)

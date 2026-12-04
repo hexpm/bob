@@ -134,19 +134,14 @@ defmodule Bob.Autoscaler.DecisionTest do
     defp retire(opts) do
       Decision.retire(
         Map.merge(
-          %{queued?: false, other_alive?: false, idle_seconds: 0, version_differs?: false},
+          %{queued?: false, running?: false, version_differs?: false},
           Map.new(opts)
         )
       )
     end
 
-    test "grants an agent of an arch with another alive agent" do
-      assert retire(other_alive?: true) == {:grant, :retired}
-    end
-
-    test "grants the last agent after 30 idle minutes" do
-      assert retire(idle_seconds: 29 * 60 + 59) == :deny
-      assert retire(idle_seconds: 30 * 60) == {:grant, :retired}
+    test "grants an idle agent, also the last one of its arch" do
+      assert retire([]) == {:grant, :retired}
     end
 
     test "grants an agent on another commit than the master" do
@@ -154,8 +149,7 @@ defmodule Bob.Autoscaler.DecisionTest do
     end
 
     test "denies every agent while work is queued for the arch" do
-      assert retire(queued?: true, other_alive?: true, idle_seconds: 3600, version_differs?: true) ==
-               :deny
+      assert retire(queued?: true, version_differs?: true) == :deny
     end
   end
 
