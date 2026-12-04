@@ -3,25 +3,26 @@ defmodule Bob.Script do
 
   def run(action, args, dir) do
     File.mkdir_p!(dir)
+    path = Path.join(dir, "out.txt")
 
-    {:ok, :ok} =
-      File.open(Path.join(dir, "out.txt"), [:write, :delayed_write], fn log ->
-        {time, result} = :timer.tc(fn -> run_script(action, args, dir, log) end)
+    {:ok, result} =
+      File.open(path, [:write, :delayed_write], fn log ->
+        {time, result} = :timer.tc(fn -> exec(action, args, dir, log) end)
         IO.write(log, "\nCOMPLETED #{time / 1_000_000}s\n")
         result
       end)
-  end
 
-  defp run_script(action, args, dir, log) do
-    case exec(action, args, dir, log) do
-      :ok ->
-        :ok
-
+    case result do
       %Porcelain.Result{status: 0} ->
         :ok
 
       %Porcelain.Result{status: status} ->
-        raise "#{inspect(action)} #{inspect(args)} #{inspect(dir)} returned: #{status}"
+        message = "#{inspect(action)} #{inspect(args)} #{inspect(dir)} returned: #{status}"
+
+        case Bob.JobOutput.keep(path, action, args) do
+          nil -> raise message
+          url -> raise "#{message}, output in #{url}"
+        end
     end
   end
 

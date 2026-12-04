@@ -29,7 +29,8 @@ if config_env() == :prod do
     hexpm_url: System.get_env("BOB_HEXPM_URL", "https://hex.pm"),
     docker_cleanup_mode: cleanup_mode.(),
     agent_name: System.fetch_env!("BOB_HOSTNAME"),
-    agent_ephemeral?: agent_ephemeral?
+    agent_ephemeral?: agent_ephemeral?,
+    job_output_bucket: System.get_env("BOB_JOB_OUTPUT_BUCKET")
 
   # Ephemeral agents are autoscaled VMs that retire when idle and stop their VM
   # when the master is unreachable.
