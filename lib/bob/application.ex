@@ -27,19 +27,25 @@ defmodule Bob.Application do
         [
           {Finch, name: Bob.Finch},
           {Task.Supervisor, [name: Bob.Tasks]},
-          {Phoenix.PubSub, name: Bob.PubSub},
+          master_only({Phoenix.PubSub, name: Bob.PubSub}),
           autoscaler_spec(),
-          Bob.Cache,
+          master_only(Bob.Cache),
           Bob.DockerHub.RateLimiter,
           Bob.DockerHub.Auth,
           master_timeout_spec(),
           runner_spec(),
           {Bob.Schedule, [schedule()]},
-          BobWeb.Endpoint,
+          master_only(BobWeb.Endpoint),
           metrics_server_spec()
         ]
 
     Enum.reject(children, &is_nil/1)
+  end
+
+  # The web UI, the API the agents call and the caches behind them run on the
+  # master. Agents only run the jobs they claim from it.
+  defp master_only(spec) do
+    if Application.get_env(:bob, :master?), do: spec
   end
 
   defp repo_children() do
@@ -88,17 +94,31 @@ defmodule Bob.Application do
     end
   end
 
-  defp auth_docker() do
+  @doc false
+  # Agents build and push images with the docker CLI, which reads the password
+  # from stdin. The master reaches Docker Hub only over its HTTP API, with
+  # Bob.DockerHub.Auth.
+  def auth_docker() do
     username = Application.get_env(:bob, :dockerhub_username)
     password = Application.get_env(:bob, :dockerhub_password)
 
-    if username && password do
+    if (not Application.get_env(:bob, :master?) and username) && password do
       {_, 0} =
-        System.cmd("docker", ~w(login docker.io --username #{username} --password #{password}),
+        System.cmd(
+          "sh",
+          [
+            "-c",
+            ~s(printf '%s' "$BOB_DOCKERHUB_PASSWORD" | docker login docker.io --username "$1" --password-stdin),
+            "sh",
+            username
+          ],
+          env: [{"BOB_DOCKERHUB_PASSWORD", password}],
           stderr_to_stdout: true,
           parallelism: true
         )
     end
+
+    :ok
   end
 
   defp fix_env_newlines(string) do

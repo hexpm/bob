@@ -15,34 +15,24 @@ if config_env() == :prod do
   end
 
   master? = System.fetch_env!("BOB_WHO") == "master"
-  agent_ephemeral? = System.get_env("BOB_AGENT_EPHEMERAL") == "true"
 
   config :bob,
     dockerhub_username: System.get_env("BOB_DOCKERHUB_USERNAME"),
     dockerhub_password: System.get_env("BOB_DOCKERHUB_PASSWORD"),
     agent_secret: System.fetch_env!("BOB_AGENT_SECRET"),
-    master_url: System.fetch_env!("BOB_MASTER_URL"),
     master?: master?,
     parallel_jobs: String.to_integer(System.fetch_env!("BOB_PARALLEL_JOBS")),
-    local_jobs: jobs_fun.("BOB_LOCAL_JOBS"),
-    remote_jobs: jobs_fun.("BOB_REMOTE_JOBS"),
-    hexpm_url: System.get_env("BOB_HEXPM_URL", "https://hex.pm"),
-    docker_cleanup_mode: cleanup_mode.(),
-    agent_name: System.fetch_env!("BOB_HOSTNAME"),
-    agent_ephemeral?: agent_ephemeral?,
-    job_output_bucket: System.get_env("BOB_JOB_OUTPUT_BUCKET")
+    agent_name: System.fetch_env!("BOB_HOSTNAME")
 
-  # Ephemeral agents are autoscaled VMs that retire when idle and stop their VM
-  # when the master is unreachable.
-  if agent_ephemeral? do
-    config :bob, agent_arch: System.fetch_env!("BOB_AGENT_ARCH")
-  end
-
-  # Agents only run build jobs, which upload with the aws CLI and its AWS_*
-  # variables. The checkers, the S3 store and the web login run on the master,
-  # which signs its S3 requests with session credentials for AWS_ROLE_ARN.
+  # The master runs the checkers, the queue, the S3 store, the autoscaler and
+  # the web UI with its login, and signs its S3 requests with session
+  # credentials for AWS_ROLE_ARN. Agents run the build jobs they claim from the
+  # master, which upload with the aws CLI and its AWS_* variables.
   if master? do
     config :bob,
+      local_jobs: jobs_fun.("BOB_LOCAL_JOBS"),
+      hexpm_url: System.get_env("BOB_HEXPM_URL", "https://hex.pm"),
+      docker_cleanup_mode: cleanup_mode.(),
       github_user: System.fetch_env!("BOB_GITHUB_USER"),
       github_token: System.fetch_env!("BOB_GITHUB_TOKEN"),
       oauth_client_id: System.fetch_env!("BOB_OAUTH_CLIENT_ID"),
@@ -61,6 +51,29 @@ if config_env() == :prod do
       },
       autoscaler_vcpu_hour_budget:
         String.to_integer(System.get_env("BOB_AUTOSCALER_VCPU_HOUR_BUDGET", "800"))
+
+    bob_host = System.fetch_env!("BOB_HOST")
+
+    config :bob, BobWeb.Endpoint,
+      server: true,
+      url: [host: bob_host, port: 443, scheme: "https"],
+      http: [ip: {0, 0, 0, 0}, port: String.to_integer(System.get_env("BOB_PORT") || "4003")],
+      secret_key_base: System.fetch_env!("SECRET_KEY_BASE"),
+      check_origin: ["https://#{bob_host}"]
+  else
+    agent_ephemeral? = System.get_env("BOB_AGENT_EPHEMERAL") == "true"
+
+    config :bob,
+      master_url: System.fetch_env!("BOB_MASTER_URL"),
+      remote_jobs: jobs_fun.("BOB_REMOTE_JOBS"),
+      agent_ephemeral?: agent_ephemeral?,
+      job_output_bucket: System.get_env("BOB_JOB_OUTPUT_BUCKET")
+
+    # Ephemeral agents are autoscaled VMs that retire when idle and stop their
+    # VM when the master is unreachable.
+    if agent_ephemeral? do
+      config :bob, agent_arch: System.fetch_env!("BOB_AGENT_ARCH")
+    end
   end
 
   # GIT_SHA is baked into the image and matches the release CI creates in
@@ -87,13 +100,4 @@ if config_env() == :prod do
   if metrics_port = System.get_env("BOB_METRICS_PORT") do
     config :bob, metrics_port: String.to_integer(metrics_port)
   end
-
-  bob_host = System.fetch_env!("BOB_HOST")
-
-  config :bob, BobWeb.Endpoint,
-    server: true,
-    url: [host: bob_host, port: 443, scheme: "https"],
-    http: [ip: {0, 0, 0, 0}, port: String.to_integer(System.get_env("BOB_PORT") || "4003")],
-    secret_key_base: System.fetch_env!("SECRET_KEY_BASE"),
-    check_origin: ["https://#{bob_host}"]
 end

@@ -12,15 +12,28 @@ defmodule BobWeb.EndpointConfigTest do
     "BOB_HOST" => "bob.hex.pm",
     "BOB_HOSTNAME" => "gce",
     "BOB_LOCAL_JOBS" => "[]",
-    "BOB_MASTER_URL" => "https://bob.hex.pm",
     "BOB_OAUTH_CLIENT_ID" => "client-id",
     "BOB_OAUTH_CLIENT_SECRET" => "client-secret",
     "BOB_PARALLEL_JOBS" => "10",
     "BOB_PORT" => "4003",
-    "BOB_REMOTE_JOBS" => "[]",
     "BOB_SENTRY_DSN" => "https://public@example.com/1",
     "BOB_WHO" => "master",
     "SECRET_KEY_BASE" => String.duplicate("a", 64)
+  }
+  @agent_runtime_env %{
+    "BOB_AGENT_ARCH" => "arm64",
+    "BOB_AGENT_EPHEMERAL" => "true",
+    "BOB_AGENT_SECRET" => "secret",
+    "BOB_DOCKERHUB_PASSWORD" => "dockerhub-token",
+    "BOB_DOCKERHUB_USERNAME" => "hexbob",
+    "BOB_ENV" => "prod",
+    "BOB_HOSTNAME" => "bob-agent-arm64-abcdefgh",
+    "BOB_JOB_OUTPUT_BUCKET" => "hexpm-bob-job-output",
+    "BOB_MASTER_URL" => "https://bob.hex.pm",
+    "BOB_PARALLEL_JOBS" => "8",
+    "BOB_REMOTE_JOBS" => ~s([{Bob.Job.BuildOTP, "arm64"}, Bob.Job.DockerManifest]),
+    "BOB_SENTRY_DSN" => "https://public@example.com/1",
+    "BOB_WHO" => "agent"
   }
 
   test "configured cookie session secret keys satisfy Plug's minimum length" do
@@ -65,6 +78,51 @@ defmodule BobWeb.EndpointConfigTest do
              }
 
       refute config[:ex_aws]
+    end)
+  end
+
+  test "prod runtime config reads only the master's environment on the master" do
+    with_env(@prod_runtime_env, fn ->
+      config = @config_dir |> Path.join("runtime.exs") |> Config.Reader.read!(env: :prod)
+
+      assert config[:bob][:master?]
+      assert config[:bob][:local_jobs] == []
+      assert config[:bob][:github_token] == "github-token"
+
+      for key <- [:master_url, :remote_jobs, :agent_ephemeral?, :agent_arch, :job_output_bucket] do
+        refute Keyword.has_key?(config[:bob], key)
+      end
+    end)
+  end
+
+  test "prod runtime config reads only the agent's environment on an agent" do
+    with_env(@agent_runtime_env, fn ->
+      config = @config_dir |> Path.join("runtime.exs") |> Config.Reader.read!(env: :prod)
+
+      refute config[:bob][:master?]
+      assert config[:bob][:master_url] == "https://bob.hex.pm"
+      assert config[:bob][:remote_jobs] == [{Bob.Job.BuildOTP, "arm64"}, Bob.Job.DockerManifest]
+      assert config[:bob][:agent_ephemeral?]
+      assert config[:bob][:agent_arch] == "arm64"
+      assert config[:bob][:job_output_bucket] == "hexpm-bob-job-output"
+      assert config[:bob][:dockerhub_username] == "hexbob"
+      assert config[:bob][:dockerhub_password] == "dockerhub-token"
+
+      for key <- [
+            :local_jobs,
+            :hexpm_url,
+            :docker_cleanup_mode,
+            :github_user,
+            :github_token,
+            :oauth_client_id,
+            :oauth_client_secret,
+            :aws_web_identity,
+            :autoscaler_max_agents,
+            :autoscaler_vcpu_hour_budget,
+            BobWeb.Endpoint
+          ] do
+        refute Keyword.has_key?(config[:bob], key)
+      end
     end)
   end
 
