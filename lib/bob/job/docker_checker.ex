@@ -77,11 +77,11 @@ defmodule Bob.Job.DockerChecker do
 
   def erlang() do
     recent_os = recent_base_image_versions()
-    recent_otp = recent_erlang_versions()
+    recent_erlang? = recent_erlang?()
 
     expected_erlang_tags()
     |> Enum.filter(fn {erlang, os, os_version, _arch} ->
-      MapSet.member?(recent_os, {os, os_version}) or MapSet.member?(recent_otp, erlang)
+      MapSet.member?(recent_os, {os, os_version}) or recent_erlang?.(erlang)
     end)
     |> Enum.group_by(fn {_erlang, _os, _os_version, arch} -> arch end)
     |> Enum.flat_map(fn {arch, expected} ->
@@ -290,19 +290,18 @@ defmodule Bob.Job.DockerChecker do
     Bob.Artifacts.recent_base_image_versions(freshness_cutoff())
   end
 
-  defp recent_erlang_versions() do
+  # An OTP version missing from the cached releases was published after they
+  # were fetched, or has a tag and no release yet, so it is recent.
+  defp recent_erlang?() do
     cutoff = freshness_cutoff()
+    released_at = release_dates("erlang/otp", "OTP-")
 
-    {:recent_releases, "erlang/otp"}
-    |> cached_github(fn -> github().fetch_recent_releases("erlang/otp") end)
-    |> Enum.flat_map(fn
-      %{"tag_name" => "OTP-" <> version, "published_at" => published_at} ->
-        if release_recent?(published_at, cutoff), do: [version], else: []
-
-      _other ->
-        []
-    end)
-    |> MapSet.new()
+    fn erlang ->
+      case Map.fetch(released_at, erlang) do
+        {:ok, datetime} -> DateTime.compare(datetime, cutoff) != :lt
+        :error -> true
+      end
+    end
   end
 
   defp recent_elixir_versions() do
@@ -445,12 +444,12 @@ defmodule Bob.Job.DockerChecker do
 
   defp queue_missing_elixir_tags(expected) do
     recent_os = recent_base_image_versions()
-    recent_otp = recent_erlang_versions()
+    recent_erlang? = recent_erlang?()
     recent_elixir = recent_elixir_versions()
 
     expected
     |> Enum.filter(fn {elixir, erlang, os, os_version, _arch} ->
-      MapSet.member?(recent_os, {os, os_version}) or MapSet.member?(recent_otp, erlang) or
+      MapSet.member?(recent_os, {os, os_version}) or recent_erlang?.(erlang) or
         MapSet.member?(recent_elixir, elixir)
     end)
     |> Enum.group_by(fn {_elixir, _erlang, _os, _os_version, arch} -> arch end)

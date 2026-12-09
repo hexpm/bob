@@ -439,7 +439,6 @@ defmodule Bob.Job.DockerCheckerTest do
 
       assert Enum.sort(Enum.drop(Bob.FakeGitHub.calls(), length(calls))) == [
                {:fetch_recent_releases, "elixir-lang/elixir"},
-               {:fetch_recent_releases, "erlang/otp"},
                {:fetch_repo_refs, "erlang/otp"},
                {:fetch_repo_releases, "elixir-lang/elixir"},
                {:fetch_repo_releases, "erlang/otp"}
@@ -472,7 +471,6 @@ defmodule Bob.Job.DockerCheckerTest do
 
       assert Enum.drop(Bob.FakeGitHub.calls(), length(calls)) == [
                {:fetch_repo_refs, "erlang/otp"},
-               {:fetch_recent_releases, "erlang/otp"},
                {:fetch_repo_releases, "erlang/otp"}
              ]
     end
@@ -507,6 +505,40 @@ defmodule Bob.Job.DockerCheckerTest do
       DockerChecker.erlang()
 
       assert Enum.count(Repo.all(Job)) == 2
+    end
+
+    test "erlang/0 builds an OTP version that has a tag and no release" do
+      insert_base_image("library/ubuntu", "noble-20240101", 60)
+      Bob.FakeGitHub.stub_refs("erlang/otp", [{"OTP-27.0.1", "sha"}])
+      Bob.FakeGitHub.stub_releases("erlang/otp", [])
+
+      DockerChecker.erlang()
+
+      assert Enum.count(Repo.all(Job)) == 2
+    end
+
+    test "run(:elixir, ...) builds every Elixir version on an OTP version missing from the cached releases" do
+      insert_base_image("library/ubuntu", "noble-20240101", 60)
+      Bob.FakeGitHub.stub_refs("erlang/otp", [{"OTP-27.0.1", "sha"}])
+      Bob.FakeGitHub.stub_releases("erlang/otp", [])
+
+      Bob.FakeGitHub.stub_releases("elixir-lang/elixir", [
+        release("v1.18.0", ["27"], days_ago_iso(100)),
+        release("v1.17.3", ["27"], days_ago_iso(300))
+      ])
+
+      DockerChecker.elixir()
+      Bob.FakeGitHub.stub_releases("erlang/otp", [otp_release("OTP-27.0.1", now_iso())])
+      Artifacts.add_docker_tag("hexpm/erlang-amd64", "27.0.1-ubuntu-noble-20240101", ["amd64"])
+
+      DockerChecker.run(:elixir, "27.0.1", "ubuntu", "noble-20240101", "amd64")
+
+      assert queued_jobs() == [
+               {{Bob.Job.BuildDockerElixir, "amd64"},
+                ["1.17.3", "27.0.1", "ubuntu", "noble-20240101"]},
+               {{Bob.Job.BuildDockerElixir, "amd64"},
+                ["1.18.0", "27.0.1", "ubuntu", "noble-20240101"]}
+             ]
     end
 
     test "erlang/0 queues the most recently released OTP first" do
