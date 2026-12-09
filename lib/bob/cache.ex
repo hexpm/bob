@@ -26,6 +26,11 @@ defmodule Bob.Cache do
     end
   end
 
+  def delete(key) do
+    :ets.delete(@table, key)
+    :ok
+  end
+
   def clear() do
     :ets.delete_all_objects(@table)
     :ok

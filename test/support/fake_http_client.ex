@@ -2,7 +2,9 @@ defmodule Bob.FakeHttpClient do
   @behaviour ExAws.Request.HttpClient
 
   @impl true
-  def request(method, url, _body, _headers, _http_opts) do
+  def request(method, url, _body, headers, _http_opts) do
+    send(self(), {__MODULE__, method, url, headers})
+
     case :persistent_term.get({__MODULE__, {method, url}}, :not_found) do
       :not_found -> {:ok, %{status_code: 404, headers: [], body: not_found_body(url)}}
       response -> {:ok, response}

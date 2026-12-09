@@ -1,10 +1,14 @@
 defmodule Bob.RemoteQueue do
+  require Logger
+
+  # Jobs call these to queue follow-up work, so a failed request raises and
+  # fails the job.
   def add(module, args) do
-    request("/api/queue/add", %{module: module, args: args})
+    {:ok, nil} = request("/api/queue/add", %{module: module, args: args})
   end
 
   def docker_add(repo, tag, archs) do
-    request("/api/docker/add", %{repo: repo, tag: tag, archs: archs})
+    {:ok, nil} = request("/api/docker/add", %{repo: repo, tag: tag, archs: archs})
   end
 
   def success({:local, id}) do
@@ -38,10 +42,35 @@ defmodule Bob.RemoteQueue do
     |> Enum.map(fn {id, module, args} -> {{:local, id}, module, args} end)
   end
 
+  @doc """
+  Claims remote jobs from the master. Returns `:error` when the master didn't
+  answer.
+  """
   def remote_queue(max_weight, weights) do
-    Application.get_env(:bob, :remote_jobs)
-    |> start_request(max_weight, weights)
-    |> Enum.map(fn {id, module, args} -> {{:remote, id}, module, args} end)
+    case start_request(Application.get_env(:bob, :remote_jobs), max_weight, weights) do
+      {:ok, jobs} ->
+        {:ok, Enum.map(jobs, fn {id, module, args} -> {{:remote, id}, module, args} end)}
+
+      :error ->
+        :error
+    end
+  end
+
+  @doc """
+  Asks the master whether this idle agent may retire. Returns
+  `{:ok, retire?}`, or `:error` when the master didn't answer.
+  """
+  def retire() do
+    body = %{
+      agent: Application.get_env(:bob, :agent_name),
+      arch: Application.get_env(:bob, :agent_arch),
+      git_sha: System.get_env("GIT_SHA", "unknown")
+    }
+
+    case request("/api/agents/retire", body) do
+      {:ok, %{retire: retire?}} when is_boolean(retire?) -> {:ok, retire?}
+      _other -> :error
+    end
   end
 
   def prioritize(jobs) do
@@ -54,7 +83,7 @@ defmodule Bob.RemoteQueue do
   # Don't do lower priority jobs if there is still higher priority jobs in queue.
   # This would ensure lower priority jobs with lower weight cannot race ahead
   # higher priority jobs with higher weight.
-  def start_jobs(modules, max_weight, weights) do
+  def start_jobs(modules, max_weight, weights, agent \\ nil) do
     {started_jobs, _weights} =
       Enum.flat_map_reduce(Stream.cycle(modules ++ [:end]), {weights, false}, fn
         :end, {weights, true} ->
@@ -69,7 +98,7 @@ defmodule Bob.RemoteQueue do
           new_weight = Map.get(weights, concurrency_key, 0) + apply_job(module, :weight, [])
 
           if new_weight <= max_weight do
-            case Bob.Queue.start(module) do
+            case Bob.Queue.start(module, agent) do
               {:ok, {id, args}} ->
                 weights = Map.put(weights, concurrency_key, new_weight)
                 {[{id, module, args}], {weights, true}}
@@ -88,20 +117,29 @@ defmodule Bob.RemoteQueue do
   defp apply_job({module, _key}, fun, args), do: apply(module, fun, args)
   defp apply_job(module, fun, args), do: apply(module, fun, args)
 
+  # A report the master doesn't take is logged by request/2. The row stays
+  # running on the master until its queue maintenance requeues it.
   defp done_request(type, id) do
     request("/api/queue/#{type}", %{id: id})
     :ok
   end
 
   defp start_request([], _max_weight, _weights) do
-    %{}
+    {:ok, []}
   end
 
   defp start_request(remote_jobs, max_weight, weights) do
-    {:ok, %{jobs: jobs}} =
-      request("/api/queue/start", %{jobs: remote_jobs, max_weight: max_weight, weights: weights})
+    body = %{
+      jobs: remote_jobs,
+      max_weight: max_weight,
+      weights: weights,
+      agent: Application.get_env(:bob, :agent_name)
+    }
 
-    jobs
+    case request("/api/queue/start", body) do
+      {:ok, %{jobs: jobs}} -> {:ok, jobs}
+      _other -> :error
+    end
   end
 
   defp request(url, body) do
@@ -116,13 +154,24 @@ defmodule Bob.RemoteQueue do
         Bob.HTTP.retry("BobMaster", fn -> Bob.HTTP.request(:post, url, headers, body) end)
       end)
 
-    case result do
-      {:ok, 200, _headers, body} ->
-        {:ok, body} = Bob.Plug.ErlangFormat.decode(body)
+    case decode_response(result) do
+      {:ok, body} ->
         {:ok, body}
 
-      {:ok, 204, _headers, ""} ->
-        {:ok, nil}
+      {:error, reason} ->
+        Logger.error(%{
+          message: "Bob master request failed",
+          event: "master.request_failed",
+          url: url,
+          reason: inspect(reason)
+        })
+
+        {:error, reason}
     end
   end
+
+  defp decode_response({:ok, 200, _headers, body}), do: Bob.Plug.ErlangFormat.decode(body)
+  defp decode_response({:ok, 204, _headers, ""}), do: {:ok, nil}
+  defp decode_response({:ok, status, _headers, _body}), do: {:error, {:status, status}}
+  defp decode_response({:error, reason}), do: {:error, reason}
 end

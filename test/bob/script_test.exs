@@ -20,6 +20,24 @@ defmodule Bob.ScriptTest do
       assert String.trim(script_dir) == Application.app_dir(:bob, "priv/scripts")
     end
 
+    test "keeps the output of a script that fails" do
+      directory = Path.join(System.tmp_dir!(), "bob-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm_rf!(directory) end)
+
+      lines =
+        Bob.LogLines.capture_log_lines(fn ->
+          assert_raise RuntimeError, ~r/returned: 3$/, fn ->
+            Script.run({:cmd, "echo build failed; exit 3"}, [], directory)
+          end
+        end)
+
+      assert [%{output: output, directory: ^directory}] =
+               for({:warning, %{event: "job.output"} = fields} <- lines, do: fields)
+
+      assert output =~ "build failed\n"
+      assert output =~ "COMPLETED"
+    end
+
     @tag :timeout_binary
     test "kills a job that exceeds the timeout" do
       Application.put_env(:bob, :script_timeout, "1")
