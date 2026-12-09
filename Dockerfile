@@ -73,8 +73,11 @@ RUN mkdir -p /usr/libexec/docker/cli-plugins && \
 COPY --from=ghcr.io/sigstore/cosign/cosign:v3.1.3@sha256:9e5c2f2edc34351160407ca3416c61855bdf9403c3c5936e0f0be7fc261611b8 /ko-app/cosign /usr/local/bin/cosign
 
 # The release creates /app/tmp when it starts and writes its runtime config
-# there, so /app is nobody's.
-RUN mkdir /app /gcp /persist && chown nobody:nogroup /app /gcp /persist
+# there, so /app is nobody's. The aws CLI caches the STS credentials for
+# AWS_ROLE_ARN in ~/.aws/cli/cache and fails with "File exists" when two jobs
+# create that directory at the same time, so it exists from the start.
+RUN mkdir -p /app/.aws/cli/cache /gcp /persist && \
+    chown -R nobody:nogroup /app /gcp /persist
 
 WORKDIR /app
 
