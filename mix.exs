@@ -47,7 +47,7 @@ defmodule Bob.Mixfile do
       {:prom_ex, "~> 1.11"},
       {:esbuild, "~> 0.8", runtime: Mix.env() == :dev},
       {:tailwind, "~> 0.2", runtime: Mix.env() == :dev},
-      {:igniter, "~> 0.8.1", only: [:dev, :test], runtime: false},
+      {:igniter, "~> 0.9.0", only: [:dev, :test], runtime: false},
       {:lazy_html, ">= 0.1.0", only: :test}
     ]
   end
