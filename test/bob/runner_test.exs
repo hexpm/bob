@@ -304,18 +304,10 @@ defmodule Bob.RunnerTest do
       refute_received {:master, "/api/agents/retire", _body}
     end
 
-    test "a running or finishing Clean task leaves the agent idle, a build doesn't" do
+    test "a running build keeps the agent from retiring and a finished one resets the idle time" do
       runner = start_polled_runner()
       rewind(runner, :idle_since, 6 * 60)
       %{idle_since: idle_since} = :sys.get_state(runner)
-
-      clean = put_task(runner, Bob.Job.Clean)
-      poll(runner)
-      assert_received {:master, "/api/agents/retire", _body}
-
-      send(runner, {clean.ref, :ok})
-      poll(runner)
-      assert_received {:master, "/api/agents/retire", _body}
 
       build = put_task(runner, QuietJob)
       poll(runner)
@@ -324,7 +316,6 @@ defmodule Bob.RunnerTest do
       send(runner, {build.ref, :ok})
       assert :sys.get_state(runner).idle_since > idle_since
 
-      Task.shutdown(clean, :brutal_kill)
       Task.shutdown(build, :brutal_kill)
     end
 

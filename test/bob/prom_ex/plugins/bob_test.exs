@@ -34,7 +34,7 @@ defmodule Bob.PromEx.Plugins.BobTest do
       [module: Bob.Job.PurgeBuilds, period: {1, :hour}]
     ])
 
-    Application.put_env(:bob, :agent_schedule, [[module: Bob.Job.Clean, period: {1, :hour}]])
+    Application.put_env(:bob, :agent_schedule, [[module: Bob.Job.PurgeBuilds, period: {1, :hour}]])
 
     :ok
   end
@@ -81,7 +81,7 @@ defmodule Bob.PromEx.Plugins.BobTest do
     assert BobPlugin.initialize_counters() == :ignore
 
     assert received(ref) ==
-             zeros([{Bob.Job.BuildOTP, "amd64"}, Bob.Job.DockerManifest, Bob.Job.Clean])
+             zeros([{Bob.Job.BuildOTP, "amd64"}, Bob.Job.DockerManifest, Bob.Job.PurgeBuilds])
   end
 
   test "starts every response status class at zero on the master and the agents" do
@@ -115,7 +115,7 @@ defmodule Bob.PromEx.Plugins.BobTest do
     scrape = PromEx.Storage.Core.scrape(name)
 
     assert scrape =~ ~s(bob_job_timeout_total{job_type="BuildOTP-amd64"} 0\n)
-    assert scrape =~ ~s(bob_job_crash_total{job_type="Clean"} 0\n)
+    assert scrape =~ ~s(bob_job_crash_total{job_type="PurgeBuilds"} 0\n)
     assert scrape =~ ~s(bob_http_response_total{status_class="5xx"} 0\n)
     refute scrape =~ "bob_job_run_duration_milliseconds"
 

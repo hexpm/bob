@@ -69,7 +69,7 @@ defmodule Bob.Runner do
     end
 
     state = update_in(state.tasks, &Map.delete(&1, ref))
-    state = mark_active(state, key)
+    state = mark_active(state)
     state = start_any_jobs(state)
     {:noreply, state}
   end
@@ -98,7 +98,7 @@ defmodule Bob.Runner do
         })
 
         :telemetry.execute([:bob, :job, :crash], %{count: 1}, %{key: key})
-        state = mark_active(%{state | tasks: tasks}, key)
+        state = mark_active(%{state | tasks: tasks})
         state = start_any_jobs(state)
         {:noreply, state}
     end
@@ -125,7 +125,7 @@ defmodule Bob.Runner do
         })
 
         :telemetry.execute([:bob, :job, :timeout], %{count: 1}, %{key: key})
-        state = mark_active(%{state | tasks: tasks}, key)
+        state = mark_active(%{state | tasks: tasks})
         state = start_any_jobs(state)
         {:noreply, state}
     end
@@ -264,15 +264,11 @@ defmodule Bob.Runner do
   end
 
   defp idle?(state) do
-    not Enum.any?(state.tasks, fn {_ref, {key, _args, _id, _pid, _timer}} -> activity?(key) end)
+    map_size(state.tasks) == 0
   end
 
-  # Bob.Job.Clean runs hourly on every agent and keeps no agent busy.
-  defp activity?(Bob.Job.Clean), do: false
-  defp activity?(_key), do: true
-
-  defp mark_active(state, key) do
-    if activity?(key), do: Map.put(state, :idle_since, now()), else: state
+  defp mark_active(state) do
+    Map.put(state, :idle_since, now())
   end
 
   defp now() do
@@ -316,7 +312,7 @@ defmodule Bob.Runner do
 
     task = Task.Supervisor.async(Bob.Tasks, fn -> run_task(key, args) end)
     timer = Process.send_after(self(), {:job_timeout, task.ref}, Bob.Job.timeout(key))
-    state = mark_active(state, key)
+    state = mark_active(state)
     put_in(state.tasks[task.ref], {key, args, id, task.pid, timer})
   end
 

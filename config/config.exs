@@ -43,12 +43,7 @@ config :bob,
       queue: true
     ]
   ],
-  agent_schedule: [
-    [
-      module: Bob.Job.Clean,
-      period: {1, :hour}
-    ]
-  ]
+  agent_schedule: []
 
 config :bob,
   tmp_dir: "tmp",
