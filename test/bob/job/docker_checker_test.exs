@@ -214,7 +214,7 @@ defmodule Bob.Job.DockerCheckerTest do
 
   describe "builds/0" do
     test "finds the latest base-image tag matching each regex" do
-      for tag <- ["3.25.0", "3.24.0", "3.23.4", "3.23.5", "3.22.1"] do
+      for tag <- ["3.25.0", "3.24.0", "3.23.4", "3.23.5", "3.22.1", "3.21.6"] do
         Repo.insert!(%BaseImageTag{repo: "library/alpine", tag: tag})
       end
 
