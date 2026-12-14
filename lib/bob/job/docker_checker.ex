@@ -12,6 +12,7 @@ defmodule Bob.Job.DockerChecker do
     [
       {"alpine",
        [
+         ~r/^3\.25\.\d+$/,
          ~r/^3\.24\.\d+$/,
          ~r/^3\.23\.\d+$/,
          ~r/^3\.22\.\d+$/,
