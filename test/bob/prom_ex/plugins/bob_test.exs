@@ -99,7 +99,7 @@ defmodule Bob.PromEx.Plugins.BobTest do
     end
   end
 
-  test "a zero creates the series without counting an event" do
+  defp start_metrics() do
     Application.put_env(:bob, :master?, false)
     name = :"#{__MODULE__}.Metrics"
 
@@ -110,6 +110,41 @@ defmodule Bob.PromEx.Plugins.BobTest do
       |> Enum.flat_map(& &1.metrics)
 
     start_supervised!(PromEx.Storage.Core.child_spec(name, metrics))
+    name
+  end
+
+  test "job durations separate OTP tags from branches without labelling individual refs" do
+    name = start_metrics()
+    key = {Bob.Job.BuildOTP, "amd64"}
+
+    for ref <- ~w(master maint maint-29 OTP-29.1.3 OTP-30.0-rc1) do
+      :telemetry.execute([:bob, :job, :stop], %{duration: 1}, %{
+        key: key,
+        args: [ref, "abc", "ubuntu-24.04"],
+        result: "error"
+      })
+    end
+
+    :telemetry.execute([:bob, :job, :stop], %{duration: 1}, %{
+      key: Bob.Job.DockerChecker,
+      args: [],
+      result: "error"
+    })
+
+    scrape = PromEx.Storage.Core.scrape(name)
+
+    assert scrape =~
+             ~s(bob_job_run_duration_milliseconds_count{job_type="BuildOTP-amd64",ref_type="branch",result="error"} 3\n)
+
+    assert scrape =~
+             ~s(bob_job_run_duration_milliseconds_count{job_type="BuildOTP-amd64",ref_type="tag",result="error"} 2\n)
+
+    assert scrape =~
+             ~s(bob_job_run_duration_milliseconds_count{job_type="DockerChecker",ref_type="",result="error"} 1\n)
+  end
+
+  test "a zero creates the series without counting an event" do
+    name = start_metrics()
 
     BobPlugin.initialize_counters()
     scrape = PromEx.Storage.Core.scrape(name)
