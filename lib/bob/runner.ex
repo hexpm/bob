@@ -174,7 +174,12 @@ defmodule Bob.Runner do
         duration_us: time
       })
 
-      :telemetry.execute([:bob, :job, :stop], %{duration: duration}, %{key: key, result: "ok"})
+      :telemetry.execute([:bob, :job, :stop], %{duration: duration}, %{
+        key: key,
+        args: args,
+        result: "ok"
+      })
+
       :ok
     rescue
       exception ->
@@ -182,6 +187,7 @@ defmodule Bob.Runner do
 
         :telemetry.execute([:bob, :job, :stop], %{duration: duration}, %{
           key: key,
+          args: args,
           result: "error"
         })
 

@@ -42,7 +42,7 @@ defmodule Bob.PromEx.Plugins.Bob do
             7_200_000
           ]
         ],
-        tags: [:job_type, :result],
+        tags: [:job_type, :ref_type, :result],
         tag_values: &job_stop_tag_values/1
       ),
       sum("bob.job.timeout.total",
@@ -194,9 +194,13 @@ defmodule Bob.PromEx.Plugins.Bob do
     ArgumentError -> :ok
   end
 
-  defp job_stop_tag_values(%{key: key, result: result}) do
-    %{job_type: job_label(key), result: result}
+  defp job_stop_tag_values(%{key: key, args: args, result: result}) do
+    %{job_type: job_label(key), ref_type: ref_type(key, args), result: result}
   end
+
+  defp ref_type({Bob.Job.BuildOTP, _arch}, ["OTP-" <> _ | _]), do: "tag"
+  defp ref_type({Bob.Job.BuildOTP, _arch}, _args), do: "branch"
+  defp ref_type(_key, _args), do: ""
 
   defp job_tag_values(%{key: key}) do
     %{job_type: job_label(key)}
