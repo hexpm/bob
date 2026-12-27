@@ -33,6 +33,7 @@ if config_env() == :prod do
       local_jobs: jobs_fun.("BOB_LOCAL_JOBS"),
       hexpm_url: System.get_env("BOB_HEXPM_URL", "https://hex.pm"),
       docker_cleanup_mode: cleanup_mode.(),
+      builds_sign_key: System.get_env("BOB_BUILDS_SIGN_KEY"),
       github_user: System.fetch_env!("BOB_GITHUB_USER"),
       github_token: System.fetch_env!("BOB_GITHUB_TOKEN"),
       oauth_client_id: System.fetch_env!("BOB_OAUTH_CLIENT_ID"),
