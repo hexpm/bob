@@ -63,10 +63,10 @@ if ! inspect_error=$(docker buildx imagetools inspect docker.io/hexpm/erlang-${a
 
   # This command have a tendancy to intermittently fail
   docker push docker.io/hexpm/erlang-${arch}:${tag} ||
-    (sleep $((20 + $RANDOM % 40)) && docker push docker.io/hexpm/erlang-${arch}:${tag}) ||
-    (sleep $((20 + $RANDOM % 40)) && docker push docker.io/hexpm/erlang-${arch}:${tag}) ||
-    (sleep $((20 + $RANDOM % 40)) && docker push docker.io/hexpm/erlang-${arch}:${tag}) ||
-    (sleep $((20 + $RANDOM % 40)) && docker push docker.io/hexpm/erlang-${arch}:${tag}) ||
+    (sleep $((20 + RANDOM % 40)) && docker push docker.io/hexpm/erlang-${arch}:${tag}) ||
+    (sleep $((20 + RANDOM % 40)) && docker push docker.io/hexpm/erlang-${arch}:${tag}) ||
+    (sleep $((20 + RANDOM % 40)) && docker push docker.io/hexpm/erlang-${arch}:${tag}) ||
+    (sleep $((20 + RANDOM % 40)) && docker push docker.io/hexpm/erlang-${arch}:${tag}) ||
     (exit 1)
 fi
 
